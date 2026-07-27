@@ -81,14 +81,13 @@
     <!-- sync -->
     <div class="cmd-ref" id="sync">
       <h3>tomo sync <a class="anchor" href="#sync">#</a></h3>
-      <p>Sync this project with a peer — the primary command. Name the peer as a single rsync-style target (<code>user@host:/remote/path</code>, also <code>host:~/path</code> for the remote home). It records the peer if new and starts syncing over SSH in one step — the session's own bootstrap and handshake are the validation. An identical already-recorded peer just runs; a <em>different</em> target is refused unless <code>--force</code>. With no target it runs against the recorded <code>[remote]</code>, or <code>--local-peer &lt;path&gt;</code> for a local directory, or watch-only if neither is configured.</p>
+      <p>Sync this project with a peer — the primary command. Name the peer as a single rsync-style target (<code>user@host:/remote/path</code>, also <code>host:~/path</code> for the remote home). It records the peer if new and starts syncing over SSH in one step — the session's own bootstrap and handshake are the validation. An identical already-recorded peer just runs; a <em>different</em> target simply <em>switches</em> the recorded peer — a loud one-line notice (<code>⇄ peer changed: was … · now …</code>) prints before reconnecting. With no target it runs against the recorded <code>[remote]</code>, or <code>--local-peer &lt;path&gt;</code> for a local directory, or watch-only if neither is configured.</p>
       <p><b>Auto-initializes.</b> Given a target or <code>--local-peer</code> in a directory that is not yet a Tomo project, <code>sync</code> initializes it in place (creating <code>.tomo/</code>, printing a one-line <code>initialized .tomo/ (private)</code>) and continues seamlessly — no separate <code>tomo init</code> needed. As a safety net it <em>refuses</em> to auto-initialize your entire home directory or a filesystem root (<code>cd</code> into a project first, or run <code>tomo init</code> there explicitly if you truly mean it). A bare <code>tomo sync</code> in an uninitialized directory — nothing to resume — still errors and points you at the one-command form.</p>
       <p>On a real terminal, <code>tomo sync</code> runs the session in the background and attaches the interactive TUI — the live stream plus a status heartbeat, with the conflict center one keypress away (<code>c</code>). <code>q</code> stops the session (with a confirm), <code>d</code> detaches and leaves it syncing. Pipes, scripts, <code>--json</code>, and <code>--plain</code> get the classic line stream, byte-for-byte.</p>
       <div class="synopsis">tomo sync [OPTIONS] [TARGET]</div>
       <dl class="flags">
         <dt>[TARGET]</dt><dd>The peer as a single <code>user@host:/remote/path</code> target (also <code>host:~/path</code> for the remote home). Omit to resume the recorded peer.</dd>
         <dt>--local-peer &lt;PATH&gt;</dt><dd>Sync with a local project directory instead of over SSH (spawns a served peer rooted there). Mutually exclusive with a <code>&lt;target&gt;</code>.</dd>
-        <dt>--force</dt><dd>Overwrite an existing <code>[remote]</code> that points at a different target.</dd>
         <dt>--json</dt><dd>Emit machine-readable JSON event lines.</dd>
         <dt>-d, --detach</dt><dd>Start the session in the background and return (prints the pid and how to attach).</dd>
         <dt>--plain</dt><dd>Classic line stream instead of the TUI (pipes and <code>--json</code> always stream).</dd>
@@ -110,11 +109,10 @@
     <!-- connect -->
     <div class="cmd-ref" id="connect">
       <h3>tomo connect <a class="anchor" href="#connect">#</a></h3>
-      <p>Record a sync peer for this project and validate the connection — <em>without</em> starting a session. It records the <code>[remote]</code>, bootstraps the remote binary, exchanges the handshake, and exits. A one-shot health check. <code>tomo sync</code> does this automatically as it starts a session, so you rarely need <code>connect</code> directly. Idempotent: re-running with the <em>same</em> target revalidates instead of erroring.</p>
+      <p>Record a sync peer for this project and validate the connection — <em>without</em> starting a session. It records the <code>[remote]</code>, bootstraps the remote binary, exchanges the handshake, and exits. A one-shot health check. <code>tomo sync</code> does this automatically as it starts a session, so you rarely need <code>connect</code> directly. Idempotent: re-running with the <em>same</em> target revalidates instead of erroring; a <em>different</em> target simply <em>switches</em> the recorded peer (a loud one-line notice prints before revalidating against the new target).</p>
       <div class="synopsis">tomo connect [OPTIONS] &lt;TARGET&gt;</div>
       <dl class="flags">
         <dt>&lt;TARGET&gt;</dt><dd>The peer as a single <code>user@host:/remote/path</code> target (also <code>host:~/path</code> for the remote home).</dd>
-        <dt>--force</dt><dd>Overwrite an existing <code>[remote]</code> that points at a different target. Not needed to re-validate an identical target.</dd>
         <dt>--identity &lt;PATH&gt;</dt><dd>Explicit SSH private-key path, recorded in the <code>[remote]</code> so later sessions reuse it. Tried before ssh-agent, <code>~/.ssh/config</code>, and the default <code>id_ed25519</code>/<code>id_rsa</code>. Use when your key is neither in the agent nor a default name nor selectable via <code>~/.ssh/config</code>.</dd>
       </dl>
       <p><b>Examples</b></p>
