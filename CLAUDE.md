@@ -129,13 +129,18 @@ Dependency direction: `tomo` → everything; adapters (`watch`, `transport`,
 
 ## CLI surface (initial)
 
-`tomo init`, `tomo sync [<host:/path>] [--local-peer <path>] [--plain]`
-(the primary sync command — records the peer on first use; on a real terminal
-it runs as a detached session with the TUI attached, `q` stops / `d` detaches;
-`--plain`, `--json`, pipes, and scripts get the classic in-process line stream
-byte-for-byte; `tomo watch` remains as a hidden deprecated alias),
-`tomo connect <host:/path>` (record + validate a peer without starting a
-session), `tomo status`, `tomo log <path>`,
+`tomo init` (optional — create `.tomo/`; `sync`/`connect` auto-init on explicit
+intent, so this is only needed to pre-configure or to init a directory auto-init
+refuses, e.g. `$HOME`), `tomo sync [<host:/path>] [--local-peer <path>] [--plain]`
+(the primary sync command — records the peer on first use, and **auto-initializes**
+the project in the foreground parent when given a target or `--local-peer`
+in an uninitialized dir, printing `initialized .tomo/ (private)` first; refuses to
+auto-init `$HOME`/filesystem root; a bare `tomo sync` in an uninitialized dir still
+errors; on a real terminal it runs as a detached session with the TUI attached,
+`q` stops / `d` detaches; `--plain`, `--json`, pipes, and scripts get the classic
+in-process line stream byte-for-byte; `tomo watch` remains as a hidden deprecated
+alias), `tomo connect <host:/path>` (record + validate a peer without starting a
+session — also auto-inits), `tomo status`, `tomo log <path>`,
 `tomo restore <path> [--version <id>]`, `tomo conflicts [list|show|resolve]`
 (`conflicts show <id-or-path> [--json]` renders the winner-vs-loser diff;
 `conflicts resolve <id-or-path> --keep-current|--take-loser|--both`, plus

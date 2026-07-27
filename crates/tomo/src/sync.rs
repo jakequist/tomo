@@ -42,10 +42,15 @@ const DETACH_LOG_TAIL: usize = 20;
 /// `legacy_remote_path` is the removed second positional; when present it yields
 /// a friendly "the two-argument form was removed" error ([`crate::target`]).
 ///
+/// A `target` or `--local-peer` is explicit intent, so an uninitialized project
+/// is auto-initialized in place (Item 1) — refused only for `$HOME`/filesystem
+/// root (Item 3). A bare `tomo sync` on an uninitialized project errors (Item 2).
+///
 /// # Errors
-/// [`CliError`] if the project is not initialized, the removed two-argument form
-/// is used, `--local-peer` is combined with a target, the config/replica cannot
-/// be loaded, the peer path is invalid, or the sync loop fails.
+/// [`CliError`] if auto-init is refused (home/root) or fails, a bare `sync` finds
+/// no project and no peer, the removed two-argument form is used, `--local-peer`
+/// is combined with a target, the config/replica cannot be loaded, the peer path
+/// is invalid, or the sync loop fails.
 // One cohesive command; the flags (including the two detach bools) are its
 // surface, and folding them into enums would only obscure the call site.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
@@ -61,10 +66,32 @@ pub fn run(
 ) -> Result<(), CliError> {
     let root = current_dir()?;
     let layout = Layout::new(&root);
-    if !layout.is_initialized() {
-        return Err(CliError::msg(
-            "not a Tomo project (no .tomo/ here) — run `tomo init` first",
-        ));
+
+    // Auto-initialize on explicit intent (Item 1), and only in the foreground
+    // *parent* (never the detached child): a target or `--local-peer` is an
+    // explicit "start syncing here" so we init and continue seamlessly. Doing it
+    // in the parent means the home-dir / filesystem-root refusal (Item 3)
+    // surfaces before any child is spawned, and the child always starts on an
+    // already-initialized project (Item 4). A bare `tomo sync` with nothing to
+    // resume keeps a clear error (Item 2) — watch-only auto-start would be
+    // surprising.
+    if !detached_child {
+        let has_intent = target.is_some() || local_peer.is_some();
+        if has_intent {
+            // Validate the target SHAPE before creating any state, so a typo'd
+            // target errors on a still-pristine directory (same order `connect`
+            // uses). Resolution is pure over its arguments; `resolve_mode`
+            // re-runs it later on the real path.
+            if let Some(t) = &target {
+                crate::target::resolve(t, legacy_remote_path.as_deref())?;
+            }
+            crate::init::auto_init(&layout, json)?;
+        } else if !layout.is_initialized() {
+            return Err(CliError::msg(
+                "not a Tomo project and no peer given — run `tomo sync <host:/path>` to \
+                 start syncing (it initializes automatically), or `tomo init` first",
+            ));
+        }
     }
 
     // `--detach`: this invocation is the *parent*. Re-spawn ourselves detached

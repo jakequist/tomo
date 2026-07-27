@@ -71,7 +71,8 @@
     <!-- init -->
     <div class="cmd-ref" id="init">
       <h3>tomo init <a class="anchor" href="#init">#</a></h3>
-      <p>Initialize a Tomo project in the current directory (create <code>.tomo/</code>). Writes a commented starter <code>config.toml</code> and a stable replica id, and adds <code>.tomo/</code> to <code>.gitignore</code> if the folder is a git repo.</p>
+      <p><b>Optional.</b> <code>tomo sync &lt;host:/path&gt;</code>, <code>tomo sync --local-peer &lt;path&gt;</code>, and <code>tomo connect &lt;host:/path&gt;</code> all initialize the project automatically on first use, so you rarely need <code>init</code> directly. Run it explicitly to pre-configure a project, or to initialize a directory (like your <code>$HOME</code>) that auto-init deliberately refuses.</p>
+      <p>Initialize a Tomo project in the current directory (create <code>.tomo/</code>). Writes a commented starter <code>config.toml</code> and a stable replica id, and adds <code>.tomo/</code> to <code>.gitignore</code> if the folder is a git repo. Idempotent: re-running on an existing project changes nothing.</p>
       <div class="synopsis">tomo init</div>
       <div class="code cmd"><button class="copy">copy</button><pre><span class="p">$ </span>tomo init
 <span class="o">initialized Tomo project in /home/you/proj/.tomo</span></pre></div>
@@ -81,6 +82,7 @@
     <div class="cmd-ref" id="sync">
       <h3>tomo sync <a class="anchor" href="#sync">#</a></h3>
       <p>Sync this project with a peer — the primary command. Name the peer as a single rsync-style target (<code>user@host:/remote/path</code>, also <code>host:~/path</code> for the remote home). It records the peer if new and starts syncing over SSH in one step — the session's own bootstrap and handshake are the validation. An identical already-recorded peer just runs; a <em>different</em> target is refused unless <code>--force</code>. With no target it runs against the recorded <code>[remote]</code>, or <code>--local-peer &lt;path&gt;</code> for a local directory, or watch-only if neither is configured.</p>
+      <p><b>Auto-initializes.</b> Given a target or <code>--local-peer</code> in a directory that is not yet a Tomo project, <code>sync</code> initializes it in place (creating <code>.tomo/</code>, printing a one-line <code>initialized .tomo/ (private)</code>) and continues seamlessly — no separate <code>tomo init</code> needed. As a safety net it <em>refuses</em> to auto-initialize your entire home directory or a filesystem root (<code>cd</code> into a project first, or run <code>tomo init</code> there explicitly if you truly mean it). A bare <code>tomo sync</code> in an uninitialized directory — nothing to resume — still errors and points you at the one-command form.</p>
       <p>On a real terminal, <code>tomo sync</code> runs the session in the background and attaches the interactive TUI — the live stream plus a status heartbeat, with the conflict center one keypress away (<code>c</code>). <code>q</code> stops the session (with a confirm), <code>d</code> detaches and leaves it syncing. Pipes, scripts, <code>--json</code>, and <code>--plain</code> get the classic line stream, byte-for-byte.</p>
       <div class="synopsis">tomo sync [OPTIONS] [TARGET]</div>
       <dl class="flags">
@@ -96,6 +98,7 @@
 <span class="p">$ </span>tomo sync                            <span class="c"># reuse the recorded peer</span>
 <span class="p">$ </span>tomo sync --local-peer ../mirror     <span class="c"># mirror to a local dir (no SSH)</span></pre></div>
       <div class="code"><pre><span class="p">$ </span><span class="hl">tomo sync dev@gpu-box:~/proj</span>
+<span class="o">initialized .tomo/ (private)</span>
 <span class="o">recorded remote dev@gpu-box:~/proj</span>
 <span class="o">connecting to dev@gpu-box over SSH</span>
 <span class="info">pushed remote binary tomo 0.2.0 (x86_64-unknown-linux-musl, 48234112 bytes)</span>

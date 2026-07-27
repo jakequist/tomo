@@ -80,10 +80,14 @@ fn decide_connect(
 /// `legacy_remote_path` is the removed second positional; when present it yields
 /// a friendly "the two-argument form was removed" error ([`crate::target`]).
 ///
+/// An uninitialized project is auto-initialized first (Item 1), refused only for
+/// `$HOME`/filesystem root (Item 3).
+///
 /// # Errors
-/// [`CliError`] if the project is not initialized, the removed two-argument form
-/// is used, a different remote is already configured without `--force`, the
-/// config cannot be read/written, or the live SSH validation fails.
+/// [`CliError`] if auto-init is refused (home/root) or fails, the removed
+/// two-argument form is used, a different remote is already configured without
+/// `--force`, the config cannot be read/written, or the live SSH validation
+/// fails.
 pub fn run(
     layout: &Layout,
     target: &str,
@@ -93,7 +97,11 @@ pub fn run(
 ) -> Result<(), CliError> {
     // Accept only the single-argument `host:/path` form (with the local-`~`
     // guard) exactly as `tomo sync` does; a stray second positional is rejected.
+    // Validate the target BEFORE auto-init so a typo'd peer never creates state.
     let (host, path) = crate::target::resolve(target, legacy_remote_path)?;
+    // Auto-initialize on explicit connect intent (Item 1); refuse the home-dir /
+    // filesystem-root footgun (Item 3) before writing any state.
+    crate::init::auto_init(layout, false)?;
     let (remote, action) = apply_remote_config(layout, &host, &path, force, identity)?;
 
     match action {
@@ -140,9 +148,12 @@ fn step(msg: &str) {
 ///   preserving whatever identity the recorded `[remote]` carries.
 /// - Different target → refuse unless `force`, which overwrites.
 ///
+/// Callers must initialize the project first (both `connect` and `sync` do via
+/// [`crate::init::auto_init`]); this never checks for `.tomo/` itself.
+///
 /// # Errors
-/// [`CliError`] if the project is not initialized, a different remote is already
-/// configured without `--force`, or the config cannot be read/written.
+/// [`CliError`] if a different remote is already configured without `--force`, or
+/// the config cannot be read/written.
 pub(crate) fn apply_remote_config(
     layout: &Layout,
     target: &str,
@@ -150,12 +161,9 @@ pub(crate) fn apply_remote_config(
     force: bool,
     identity: Option<&str>,
 ) -> Result<(Remote, ConnectAction), CliError> {
-    if !layout.is_initialized() {
-        return Err(CliError::msg(
-            "not a Tomo project (no .tomo/ here) — run `tomo init` first",
-        ));
-    }
-
+    // Callers guarantee the project is initialized first: `tomo connect` and
+    // `tomo sync <target>` both run `crate::init::auto_init` (in the foreground
+    // parent) before reaching here, so there is no uninitialized case to reject.
     let path = layout.config();
     let existing = match std::fs::read_to_string(&path) {
         Ok(text) => text,
