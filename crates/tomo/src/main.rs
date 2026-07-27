@@ -32,6 +32,7 @@ mod fsprobe;
 mod fsutil;
 mod histmode;
 mod history_cmd;
+mod ignore_cmd;
 mod init;
 mod layout;
 mod lockfile;
@@ -201,6 +202,7 @@ fn dispatch(command: Command) -> Result<(), CliError> {
                 ),
             }
         }
+        Command::Ignore { pattern, json } => ignore_cmd::run(&layout_here()?, pattern, json),
         Command::Events { json } => events_cmd::run(&layout_here()?, json),
         Command::Update { check } => update::run(check),
         Command::Db { action } => match action {

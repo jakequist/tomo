@@ -563,10 +563,29 @@ version match).
 ## 9. CLI
 
 `init`, `sync`, `connect`, `status`, `log <path>`, `restore <path>
-[--version]`, `conflicts [list|show|resolve]`, `update [--check]`. All
-informational commands support
+[--version]`, `conflicts [list|show|resolve]`, `ignore [<pattern>]`,
+`update [--check]`. All informational commands support
 `--json` from day one (scenario assertions depend on it). Human output is
 concise; conflict notifications are visible but never block.
+
+**`ignore [<pattern>] [--json]` (decided; §7 path classes).** With a `<pattern>`,
+appends an `ignored` `[[rules]]` block to `.tomo/config.toml` — comment- and
+format-preservingly (the block is *appended*, never parse-and-rewritten) through
+the crash-safe staging+rename path, then re-loads as a self-check (restoring the
+prior bytes on the should-be-impossible parse failure). Validation reuses
+`tomo-config`'s public parser read-only: an invalid glob is rejected writing
+nothing, and a pattern targeting `.tomo` notes it is always ignored (invariant
+#1) and writes nothing. A **bare** directory name (no glob metacharacters and no
+`/`; a trailing `/` is stripped) appends the same **two** rules the built-in
+defaults use — `<name>` and `<name>/**` — because per-path ingress enforcement
+needs both the directory and its contents covered; a pattern with glob chars or a
+slash is appended verbatim as a single rule. A representative path already
+`ignored` by the built-ins alone still gets the rule (it survives a future
+default change) with a note. Because config loads at session **startup**, adding
+a rule while a session runs prints a restart hint. With no `<pattern>`, lists the
+effective ignore rules — built-in defaults marked `(default)`, then the user's
+`ignored` rules — read-only. Requires an initialized project (an ignore rule
+without a project is meaningless; never auto-inits).
 
 **Conflict UX (UX-V2 §4).** Conflicts surface non-blockingly and are resolved
 after the fact. The live session's `⚠ conflict` line is *actionable*: it names

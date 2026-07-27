@@ -50,8 +50,9 @@ Methodology, raw numbers, and the cases where other tools win:
 Two machines, real-time, bidirectional, with history — that's the product.
 It is not a mesh (two machines only), not on Windows yet, and doesn't track
 symlinks. `node_modules`, virtualenvs, caches, `.git`, and IDE dirs are
-ignored by default (overridable); your build outputs sync, because artifacts
-flowing back from a remote build is the whole point.
+ignored by default (overridable; add your own with `tomo ignore <pattern>`);
+your build outputs sync, because artifacts flowing back from a remote build is
+the whole point.
 
 Sessions run detached (`tomo sync -d`), pause without stopping
 (`tomo pause`), stream machine-readable events (`tomo events --json`), and
