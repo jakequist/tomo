@@ -57,17 +57,17 @@
 #   to H1 transitively and receives H1's offline edits; H2 is left stale but
 #   internally consistent (db check only).
 #
-# KNOWN CURRENT-ENGINE FINDING (surfaced by this scenario; see repro alongside
-# it): a multi-value register (any conflicted or genesis-adopted path, ≥2 heads)
-# does NOT fully re-ship across a host swap to a peer that lacks it or holds only
-# one of its heads — the third-replica sibling head is dropped. So the H2-copies
-# M adopts at genesis (Phase 1) are not fully carried to H1 on the return swap:
-# H1 loses the preserved loser bytes and the index roots stay unequal, even
-# though every file is byte-identical on disk. This violates SPEC §8 (M5
-# reconnect head re-ship) and invariant #5 (loser always preserved). Following
-# scenarios 31/32, it is a LOUD WARN finding by default (net stays green) and a
-# HARD failure under TOMO_SWAP_STRICT=1. Direction-correctness — the incident's
-# north star — is asserted HARD and holds everywhere.
+# CARRIED-HEAD RE-SHIP (fixed 2026-07-27; this scenario is its regression net):
+# a multi-value register (any conflicted or genesis-adopted path, ≥2 heads) now
+# fully re-ships across a host swap to a peer that lacks it or holds only one of
+# its heads — the winner's bytes from disk, each preserved non-winner (loser)
+# head's bytes from HISTORY (the content-addressed store). So the H2-copies M
+# adopts at genesis (Phase 1) ARE carried to H1 on the return swap: H1 keeps the
+# preserved loser bytes and the index roots converge, matching the byte-identical
+# disks. This upholds SPEC §8 (M5 reconnect head re-ship) and invariant #5 (loser
+# always preserved). The audit is HARD by default (TOMO_SWAP_STRICT defaults to 1;
+# set 0 to downgrade to a warning while debugging). Direction-correctness — the
+# incident's north star — is asserted HARD and holds everywhere.
 #
 # 3× standalone stability required; runtime kept CI-sane (tiny file counts).
 
@@ -155,15 +155,19 @@ m_conflicts() { ( cd "$M" && "$TOMO_BIN" status --json 2>/dev/null ) | jq -r '.c
 # reconnect: "re-ships every head … the peer does not already cover") and
 # invariant #5 (the loser is always preserved in history).
 #
-# It is reported LOUDLY but WARN-by-default so this regression net stays green on
-# current code (mirroring scenarios 31/32); set TOMO_SWAP_STRICT=1 to make every
-# finding a hard failure — flip that default the moment the engine re-ships
-# carried sibling heads across a swap.
+# FIXED 2026-07-27: the engine+session now re-ship every head across a swap — the
+# winner's bytes from disk, each preserved non-winner (loser) head's bytes from
+# HISTORY (the content-addressed store) — so a multi-value register fully
+# propagates to a peer that lacked it or held only one of its heads. The audit is
+# therefore HARD by default: TOMO_SWAP_STRICT defaults to 1, so any residual
+# finding fails the scenario. Set TOMO_SWAP_STRICT=0 only to temporarily downgrade
+# a finding to a loud warning while debugging.
+: "${TOMO_SWAP_STRICT:=1}"
 SWAP_FINDINGS=0
 finding() { # MSG
   SWAP_FINDINGS=$((SWAP_FINDINGS + 1))
-  if [[ -n "${TOMO_SWAP_STRICT:-}" ]]; then fail "STRICT swap finding: $*"; fi
-  log "  ⚠ FINDING (carried-adoption convergence bug — WARN; set TOMO_SWAP_STRICT=1 to harden): $*"
+  if [[ "${TOMO_SWAP_STRICT}" != "0" ]]; then fail "swap convergence audit (carried head not re-shipped): $*"; fi
+  log "  ⚠ FINDING (TOMO_SWAP_STRICT=0 — downgraded to warning): $*"
 }
 
 # HARD user-visible convergence: identical file SETS + byte-identical CONTENTS on
@@ -187,20 +191,23 @@ assert_files_identical() { # DIR_A DIR_B LABEL
   ! find "$b" -path "$b/.tomo" -prune -o -name '.tomo' -print | grep -q . || fail "$label: .tomo leaked into peer tree"
 }
 
-# Loud audit of the two internal convergence promises the carried-adoption bug
-# breaks across a swap: (1) equal index roots; (2) the H2-authored loser of a
-# path M won at genesis is still preserved in the target host's history.
+# HARD audit of the two internal convergence promises a swap must keep (fixed
+# 2026-07-27): (1) equal index roots; (2) the H2-authored loser of a path M won
+# at genesis is still preserved in the target host's history. The carried head
+# re-ship can trail the per-cell reconcile, so give it bounded time to complete
+# before the check (a slow re-ship must not read as a finding), then settle.
 swap_convergence_audit() { # DIR_M DIR_H
   local rm rh
+  for _ in $(seq 1 30); do converged_and_settled "$1" "$2" && break; sleep 1; done
   settle_status "$1" "$2"
   rm="$(status_root "$1")"; rh="$(status_root "$2")"
   if [[ -n "$rm" && "$rm" == "$rh" ]]; then
-    log "  audit: index roots EQUAL across the swap (bug appears fixed — consider TOMO_SWAP_STRICT=1)"
+    log "  audit: index roots EQUAL across the swap (carried heads fully re-shipped)"
   else
     finding "index roots differ across swap (M=${rm:0:8} H=${rh:0:8}) — carried H2-adoption sibling heads not fully re-shipped"
   fi
   # both_mwins: M won the genesis tiebreak, so H2's copy is the preserved loser.
-  # It must survive in H1's history (invariant #5) — current engine loses it.
+  # It must survive in H1's history (invariant #5) — re-shipped from history.
   if bytes_present_on "$2" both_mwins.txt "H2-both-mwins"; then
     log "  audit: both_mwins.txt loser (H2's copy) preserved on $(basename "$2")"
   else
@@ -387,11 +394,10 @@ wait_for 10 "S3: switch notice (was H2 · now H1)" \
   grep -qE "peer changed: was .*${H2}.*now.*${H1}" "$L_S3"
 wait_for 25 "S3: M connected to H1"  status_connected "$M"
 wait_for 25 "S3: H1 connected"       status_connected "$H1"
-# NOTE: we deliberately do NOT wait on `converged_and_settled` here — the
-# carried-adoption bug leaves the index roots permanently unequal across this
-# swap (audited below as a loud finding), so roots_equal would never fire. Each
-# cell's own wait_for drives the reconcile; the matrix registers themselves DO
-# fully converge (both sides build them together during this reconcile).
+# The carried-adoption re-ship is FIXED (2026-07-27): the swap now re-ships every
+# head, so the index roots DO converge across it. Each cell's own wait_for still
+# drives its part of the reconcile; the audit below settles the full status and
+# asserts root equality + carried-loser durability HARD.
 [[ "$(recorded_remote_path)" == "$H1" ]] || fail "S3: [remote] is '$(recorded_remote_path)', expected H1"
 
 # --- Assert every cell's DIRECTION-correct outcome. ------------------------
@@ -534,8 +540,9 @@ db_check_ok "$H2" || fail "Phase 3: H2's history db check failed (stale but must
 log "  H2 left stale-but-internally-consistent (db check green)"
 log "=== PHASE 3 PASSED ==="
 
-log "host-swap matrix held across all three phases (direction-correctness HARD)"
+log "host-swap matrix held across all three phases (direction-correctness HARD; carried-head re-ship HARD)"
 if (( SWAP_FINDINGS > 0 )); then
-  log "⚠⚠ $SWAP_FINDINGS carried-adoption convergence finding(s) surfaced (WARN — see report / repro_carried_loser). Run with TOMO_SWAP_STRICT=1 to gate them hard once the engine re-ships carried sibling heads across a swap."
+  # Only reachable with TOMO_SWAP_STRICT=0 (findings are hard failures by default).
+  log "⚠⚠ $SWAP_FINDINGS carried-head convergence finding(s) surfaced but were DOWNGRADED by TOMO_SWAP_STRICT=0 — the swap did not fully re-ship every head; investigate before relying on this run."
 fi
 pass

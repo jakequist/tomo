@@ -31,9 +31,9 @@ use std::time::{Duration, Instant};
 
 use tomo_config::Config;
 use tomo_engine::{
-    Action, CaptureDecision, CaptureInput, Causality, ChangeKind, ContentSig, Engine, EntryState,
-    Event, Expectation, Index, LocalChange, PressureConfig, PressureController, RelPath,
-    RemoteChange, ReplicaId, StagedCapture, VectorClock,
+    Action, CaptureDecision, CaptureInput, Causality, ChangeKind, ContentHash, ContentSig, Engine,
+    EntryState, Event, Expectation, Index, LocalChange, PressureConfig, PressureController,
+    RelPath, RemoteChange, ReplicaId, StagedCapture, VectorClock,
 };
 use tomo_history::{ConflictId, HistoryStore, Origin, VersionId, VersionRecord};
 use tomo_proto::{ChunkHash, Message, INLINE_THRESHOLD, PROTOCOL_VERSION};
@@ -352,6 +352,18 @@ struct Session {
     /// invariant #3) — no chunk *bytes* are retained (only these tiny ranges),
     /// and the work is O(bytes requested), never a full re-chunk per batch.
     outbound_manifests: HashMap<RelPath, Vec<(ChunkHash, Range<usize>)>>,
+    /// Sender side: for a manifest whose bytes are **history-sourced** (a
+    /// non-winner head of a multi-value register — its content lives only in the
+    /// CAS, not on disk), the file's content hash. When a
+    /// [`Message::ChunkRequest`] cannot be served from disk (disk holds the
+    /// winner, not this loser head), the chunks are re-derived from the history
+    /// store keyed by this hash instead (docs/SPEC.md §8 — re-ship every head).
+    outbound_manifest_cas: HashMap<RelPath, ContentHash>,
+    /// Sender side: paths for which a reconcile head's bytes were genuinely
+    /// absent from local history (the pre-v0.2.3 gap era), so the head could not
+    /// be re-shipped. Tracked to note the loss at most once per session — it is
+    /// non-fatal and must never wedge the reconcile loop (invariant #5).
+    noted_missing_head_bytes: HashSet<RelPath>,
     /// Sender side: the FIFO of [`Message::ChunkData`] frames awaiting shipment,
     /// drained a window at a time so live `Change`s interleave (docs/SPEC.md §8).
     pending_chunks: VecDeque<Message>,
@@ -567,6 +579,8 @@ pub fn run(
         backoff: RECONNECT_MIN,
         assemblies: HashMap::new(),
         outbound_manifests: HashMap::new(),
+        outbound_manifest_cas: HashMap::new(),
+        noted_missing_head_bytes: HashSet::new(),
         pending_chunks: VecDeque::new(),
         pending_sends: VecDeque::new(),
         pending_sends_paths: HashSet::new(),
@@ -1211,6 +1225,7 @@ impl Session {
         self.pending_sends.clear();
         self.pending_sends_paths.clear();
         self.outbound_manifests.clear();
+        self.outbound_manifest_cas.clear();
         // Abandon any staged-but-uninstalled applies: their temps are scratch
         // under `.tomo/staging/` (wiped on the next boot / reset), the changes
         // were not yet installed so nothing partial is at a final path, and the
@@ -2466,6 +2481,80 @@ impl Session {
     /// pulls (docs/SPEC.md §8) — the manifest's ranges are recorded here so a
     /// later [`Message::ChunkRequest`] can be served regardless of when the frame
     /// actually goes out.
+    /// Resolve the bytes to put on the wire for a `Modified` head, or `None` to
+    /// drop the send. The returned flag marks a **history-sourced** non-winner
+    /// head (its content came from the CAS, not disk), so [`build_manifest`] can
+    /// arrange for its chunks to be served from history too.
+    ///
+    /// - The winner (or any live) head's bytes are on disk: ship them.
+    /// - A **non-winner** head of a multi-value register (a preserved conflict or
+    ///   genesis-adoption loser) has its bytes only in HISTORY — disk shows the
+    ///   deterministic winner — so it is sourced from the content-addressed
+    ///   store. This is what lets a host swap re-ship *every* head the peer does
+    ///   not already cover, not merely the winner (docs/SPEC.md §8; invariant
+    ///   #5 — the loser is always preserved, here carried to the new peer).
+    /// - A change whose sig matches neither disk nor any current index head is a
+    ///   stale live send a newer edit superseded: drop it (invariant #3 — the
+    ///   follow-up event ships the current bytes).
+    /// - If a genuine head's bytes are absent from local history (the pre-v0.2.3
+    ///   gap era), note once and drop — non-fatal, never wedging the reconcile
+    ///   loop (the other heads still ship).
+    fn resolve_outbound_bytes(
+        &mut self,
+        path: &RelPath,
+        sig: &ContentSig,
+        version: &VectorClock,
+    ) -> Option<(Vec<u8>, bool)> {
+        let full = join(self.layout.root(), path);
+        let current = std::fs::read(&full).ok();
+        if should_send(current.as_deref(), sig) {
+            // Winner / live head: disk holds exactly these bytes.
+            return Some((current.unwrap_or_default(), false));
+        }
+        // Disk holds a different head (the winner). Re-ship this one only when it
+        // is still a genuine index head; otherwise a newer edit superseded it.
+        if !self.is_reconcilable_head(path, version, sig) {
+            return None;
+        }
+        match self.history.content_by_hash(&sig.hash) {
+            Ok(Some(bytes)) if matches_sig(&bytes, sig) => Some((bytes, true)),
+            Ok(_) => {
+                if self.noted_missing_head_bytes.insert(path.clone()) {
+                    self.reporter.note(&format!(
+                        "reconcile: a preserved head of '{path}' has no bytes in local history \
+                         (pre-v0.2.3 gap) — re-shipping the heads that remain; sync unaffected"
+                    ));
+                }
+                None
+            }
+            Err(e) => {
+                self.reporter.error(&format!(
+                    "reconcile: could not read history for '{path}' to re-ship a preserved \
+                     head: {e}; sync unaffected"
+                ));
+                None
+            }
+        }
+    }
+
+    /// Whether `(version, sig)` names a current **present** head of `path` in the
+    /// engine index — a real head we may legitimately re-ship from history, as
+    /// opposed to a stale snapshot a later local edit collapsed away. Head clocks
+    /// are unique within an entry, so the clock identifies the head; the sig is
+    /// checked too as defence in depth.
+    fn is_reconcilable_head(
+        &self,
+        path: &RelPath,
+        version: &VectorClock,
+        sig: &ContentSig,
+    ) -> bool {
+        self.engine.index().get(path).is_some_and(|entry| {
+            entry.heads().iter().any(|h| {
+                &h.version == version && matches!(h.state, EntryState::Present(s) if s == *sig)
+            })
+        })
+    }
+
     fn prepare_send(&mut self, change: RemoteChange) -> Option<Message> {
         // Watch-only / offline / pre-handshake: nothing to ship.
         self.transport.as_ref()?;
@@ -2484,19 +2573,18 @@ impl Session {
         }
         match change.kind {
             ChangeKind::Modified(sig) => {
-                let full = join(self.layout.root(), &change.path);
-                let current = std::fs::read(&full).ok();
-                if !should_send(current.as_deref(), &sig) {
-                    // The file changed again (or vanished); the watcher's
-                    // follow-up event ships the newer state. Drop this one.
-                    return None;
-                }
-                // `should_send` guaranteed `Some`; default is unreachable.
-                let bytes = current.unwrap_or_default();
+                // Source the bytes for this head: from disk when it is the winner
+                // (or a live head), or from HISTORY when it is a preserved
+                // non-winner head of a multi-value register whose bytes live only
+                // in the CAS — so a host swap re-ships EVERY head the peer lacks,
+                // not just the winner (docs/SPEC.md §8; invariant #5). `None`
+                // drops a stale/missing send.
+                let (bytes, from_history) =
+                    self.resolve_outbound_bytes(&change.path, &sig, &change.version)?;
                 let path = change.path.as_str().to_owned();
                 let size = bytes.len() as u64;
                 let msg = if bytes.len() >= INLINE_THRESHOLD {
-                    self.build_manifest(change, &bytes)
+                    self.build_manifest(change, &bytes, from_history)
                 } else {
                     Message::Change {
                         change,
@@ -2521,12 +2609,31 @@ impl Session {
     /// ranges is a side effect that must happen when the manifest is *built*, not
     /// when it is written, so a request that races the batched write is still
     /// serviceable.
-    fn build_manifest(&mut self, change: RemoteChange, bytes: &[u8]) -> Message {
+    fn build_manifest(
+        &mut self,
+        change: RemoteChange,
+        bytes: &[u8],
+        from_history: bool,
+    ) -> Message {
         let chunks = tomo_history::chunk_bytes(bytes);
         let manifest: Vec<ChunkHash> = chunks.iter().map(|(h, _)| h.0).collect();
         let ranges: Vec<(ChunkHash, Range<usize>)> =
             chunks.into_iter().map(|(h, r)| (h.0, r)).collect();
         self.outbound_manifests.insert(change.path.clone(), ranges);
+        // A non-winner head's bytes are NOT on disk (disk holds the winner), so a
+        // later chunk request cannot `pread` them; record the file's content hash
+        // so `on_chunk_request` serves this manifest's chunks from history (the
+        // CAS) instead (docs/SPEC.md §8 — re-ship every head). A winner/live head
+        // clears any stale entry so a re-used path always serves from the right
+        // source.
+        if from_history {
+            if let ChangeKind::Modified(sig) = &change.kind {
+                self.outbound_manifest_cas
+                    .insert(change.path.clone(), sig.hash);
+            }
+        } else {
+            self.outbound_manifest_cas.remove(&change.path);
+        }
         let total_size = bytes.len() as u64;
         Message::ChangeManifest {
             change,
@@ -3157,6 +3264,30 @@ impl Session {
             let Some(ranges) = self.outbound_manifests.get(&path).cloned() else {
                 continue;
             };
+            // History-sourced manifest (a non-winner head): the bytes are in the
+            // CAS, not on disk (disk holds the winner). Reassemble once and serve
+            // the requested ranges from that buffer, re-verifying each chunk.
+            if let Some(hash) = self.outbound_manifest_cas.get(&path).copied() {
+                let Ok(Some(content)) = self.history.content_by_hash(&hash) else {
+                    continue; // bytes vanished from history — skip; reconcile retries.
+                };
+                for (chunk, range) in &ranges {
+                    if !want.contains(chunk) {
+                        continue;
+                    }
+                    let Some(slice) = content.get(range.clone()) else {
+                        continue;
+                    };
+                    if blake3::hash(slice).as_bytes() == chunk {
+                        want.remove(chunk);
+                        self.pending_chunks.push_back(Message::ChunkData {
+                            hash: *chunk,
+                            bytes: slice.to_vec(),
+                        });
+                    }
+                }
+                continue;
+            }
             let full = join(self.layout.root(), &path);
             let Ok(mut file) = std::fs::File::open(&full) else {
                 continue; // file gone/unreadable — skip; a fresh change is coming.
@@ -3904,6 +4035,8 @@ mod tests {
             backoff: RECONNECT_MIN,
             assemblies: HashMap::new(),
             outbound_manifests: HashMap::new(),
+            outbound_manifest_cas: HashMap::new(),
+            noted_missing_head_bytes: HashSet::new(),
             pending_chunks: VecDeque::new(),
             pending_sends: VecDeque::new(),
             pending_sends_paths: HashSet::new(),
@@ -4349,6 +4482,133 @@ mod tests {
         assert!(
             s.index_dirty,
             "the genuine edit fires an outbound change (not swallowed as an echo)"
+        );
+    }
+
+    // ---- Multi-value register re-ship across a host swap -------------------
+    // A path with ≥2 concurrent heads (a conflict or genesis adoption) must
+    // re-ship EVERY head a peer does not already cover — including a preserved
+    // LOSER head whose bytes live only in history, not on disk (docs/SPEC.md §8
+    // "re-ships every head the peer does not already cover"; CLAUDE.md invariant
+    // #5 "the loser is always preserved in history"). The bug: the sender's disk
+    // check dropped any head whose sig did not match the on-disk winner, so the
+    // loser sibling was silently omitted and the peer never received it. These
+    // pin the sender's byte-sourcing decision (`resolve_outbound_bytes`) directly
+    // — the seam the whole `prepare_send` shipping path funnels through.
+
+    #[test]
+    fn multihead_loser_head_reships_from_history_not_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session_for_test(dir.path());
+        let p = RelPath::new("f.txt").unwrap();
+
+        // Local head A: write "AAAA…", observe it → head {r1:1}, bytes on disk.
+        std::fs::write(join(s.layout.root(), &p), b"AAAAAAAA").unwrap();
+        feed_watch(&mut s, &p);
+        // Concurrent remote head B ({r2:1}): disjoint support → a sibling head is
+        // added and its bytes are preserved to history; disk keeps the winner.
+        apply_remote(&mut s, "f.txt", b"BBBBBBBB", 1);
+
+        let entry = s.engine.index().get(&p).unwrap().clone();
+        assert_eq!(
+            entry.heads().len(),
+            2,
+            "the register must hold two concurrent heads"
+        );
+        let winner = entry.winner().clone();
+        let loser = entry
+            .heads()
+            .iter()
+            .find(|h| **h != winner)
+            .expect("a non-winner sibling head exists")
+            .clone();
+        let EntryState::Present(winner_sig) = winner.state else {
+            panic!("winner is present");
+        };
+        let EntryState::Present(loser_sig) = loser.state else {
+            panic!("loser is present");
+        };
+
+        // Disk holds the winner only; the loser's bytes are history-only.
+        let disk = on_disk(&s, &p).expect("winner is on disk");
+        assert!(
+            matches_sig(&disk, &winner_sig),
+            "disk holds the winner head"
+        );
+        assert!(
+            !matches_sig(&disk, &loser_sig),
+            "disk does NOT hold the loser head (its bytes are only in history)"
+        );
+
+        // The winner ships straight from disk.
+        let (wbytes, wfrom_hist) = s
+            .resolve_outbound_bytes(&p, &winner_sig, &winner.version)
+            .expect("the winner head must ship");
+        assert!(
+            matches_sig(&wbytes, &winner_sig),
+            "winner bytes match its sig"
+        );
+        assert!(!wfrom_hist, "the winner is sourced from disk");
+
+        // The LOSER re-ships from history — the fix. Before it, the disk check
+        // returned `None` and the loser sibling was silently dropped.
+        let (lbytes, lfrom_hist) = s
+            .resolve_outbound_bytes(&p, &loser_sig, &loser.version)
+            .expect("the loser head must re-ship from history, not be dropped");
+        assert!(
+            matches_sig(&lbytes, &loser_sig),
+            "loser bytes match its sig"
+        );
+        assert!(
+            lfrom_hist,
+            "the loser is sourced from history (its bytes are not on disk)"
+        );
+
+        // A sig that is NOT a current index head is a stale live send superseded
+        // by a newer edit — still dropped (invariant #3), never history-sourced.
+        let stale = test_sig(b"CCCC-stale-never-a-head");
+        assert!(
+            s.resolve_outbound_bytes(&p, &stale, &loser.version)
+                .is_none(),
+            "a non-head sig must be dropped as stale, not resurrected from history"
+        );
+    }
+
+    #[test]
+    fn multihead_loser_with_no_history_bytes_is_dropped_not_wedged() {
+        // Edge (requirement #2): if a genuine loser head's bytes are absent from
+        // local history (the pre-v0.2.3 gap era), the send is dropped once with a
+        // note — never wedging the reconcile. Here we forge an index head whose
+        // content was never stored, then confirm resolving it yields `None`.
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session_for_test(dir.path());
+        let p = RelPath::new("f.txt").unwrap();
+
+        std::fs::write(join(s.layout.root(), &p), b"AAAAAAAA").unwrap();
+        feed_watch(&mut s, &p);
+        // A remote head whose bytes we deliberately do NOT deliver (bytes: None on
+        // a present change would be rejected, so instead absorb it via the index
+        // directly): craft a second head with a sig no store holds.
+        let ghost_sig = test_sig(b"ghost-bytes-never-stored");
+        let ghost_ver = peer_clock(1);
+        // Absorb the ghost as a concurrent sibling WITHOUT its bytes (as a stale
+        // index-only head would be after a pre-v0.2.3 history gap).
+        s.engine.handle(Event::Remote(RemoteChange {
+            path: p.clone(),
+            kind: ChangeKind::Modified(ghost_sig),
+            version: ghost_ver.clone(),
+        }));
+
+        assert!(
+            s.is_reconcilable_head(&p, &ghost_ver, &ghost_sig),
+            "the ghost is a genuine current head"
+        );
+        // Its bytes are nowhere: history never stored them and disk holds another
+        // head. Resolving must drop (None), not panic or loop.
+        assert!(
+            s.resolve_outbound_bytes(&p, &ghost_sig, &ghost_ver)
+                .is_none(),
+            "a head whose bytes are absent from history is dropped, never wedged"
         );
     }
 }

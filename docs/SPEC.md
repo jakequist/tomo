@@ -244,6 +244,11 @@ Wall-clock time is recorded for display only and never used for ordering.
   A local edit collapses the head set: its clock is the merge of all heads
   plus a tick, which keeps each replica's per-path version stream totally
   ordered. The on-disk file always shows the deterministic **winner** head.
+  Because only the winner is on disk, reconciliation must re-ship each
+  non-winner head's bytes from the history store, not the tree — the winner
+  from disk, the preserved losers from the content-addressed CAS — so a peer
+  that holds only one of a register's heads (e.g. after a host swap) receives
+  the full head set and both replicas converge (clarified 2026-07-27; §8).
 - **Last-writer-wins, never blocks sync.** When clocks say concurrent, both
   sides independently materialize the same winner from the head set — Present
   beats Tombstone (delete-vs-edit preserves the edit as winner), then higher
@@ -559,6 +564,24 @@ cover. Sends attempted while offline are dropped; reconcile covers them
 (invariant #5). `serve` still exits on EOF; the reconnecting `watch` respawns it
 (local child) or re-runs the bootstrap-lite (SSH, reusing the binary on a
 version match).
+
+**Head re-ship sources bytes per head — winner from disk, losers from history
+(clarified 2026-07-27).** "Re-ships every head the peer does not already cover"
+includes the *non-winner* heads of a multi-value register (§5.3) — a preserved
+conflict or genesis-adoption loser whose bytes live only in the content-addressed
+history store, never on disk (disk always shows the deterministic winner). The
+sender therefore sources each re-shipped head's bytes by identity: the winner (or
+any live head) from the on-disk file, and every non-winner head from the history
+CAS by content hash. Anything matching neither disk nor a current index head is a
+stale send a newer edit superseded, and is dropped (invariant #3). The receiver
+absorbs a non-winner head as a sibling and preserves its bytes to history
+*without* touching the tree (the winner stays on disk), so both replicas converge
+to the identical head set and equal index roots. This is what makes a host swap
+(peer switching) carry a register in full to a peer that held only one of its
+heads; without it the loser's bytes were silently lost on the new peer (invariant
+#5) and the roots diverged permanently. Edge: if a loser head's bytes are
+genuinely absent from the local store (a pre-v0.2.3 history gap), the sender ships
+the heads that remain and notes the gap once — non-fatal, never wedging reconcile.
 
 ## 9. CLI
 
