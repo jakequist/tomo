@@ -24,58 +24,74 @@ use crate::transport::{self, SshParams};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What [`run`] should do about the config, decided purely from the existing
-/// `[remote]` (if any), the requested target, and `--force`. Kept separate from
-/// I/O so the idempotence rules are unit-tested.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `[remote]` (if any) and the requested target. Kept separate from I/O so the
+/// idempotence and peer-switch rules are unit-tested.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConnectAction {
-    /// No matching `[remote]` yet, or `--force` over a different one: (re)write
-    /// the `[remote]` section, then validate.
+    /// No `[remote]` yet: write the `[remote]` section, then validate.
     WriteAndValidate,
+    /// A **different** `[remote]` is already recorded: overwrite it with the new
+    /// target and validate, after emitting a loud peer-switch notice. `was` is
+    /// the old `host:path` target, for that notice (peer switching, v0.2.5).
+    SwitchAndValidate {
+        /// The previously recorded `host:path` target being replaced.
+        was: String,
+    },
     /// An identical `[remote]` is already recorded: skip the write and just
     /// revalidate the live connection (idempotent health check).
     RevalidateExisting,
 }
 
-/// Decide what `tomo connect` does given any already-recorded `[remote]`.
-///
-/// - No existing remote → write it and validate.
-/// - Existing remote with the **same** host+path → revalidate, no rewrite
-///   (idempotent).
-/// - Existing remote with a **different** target → refuse, unless `force`, which
-///   overwrites and validates.
-///
-/// # Errors
-/// [`CliError::Message`] for a different target without `--force`.
-fn decide_connect(
-    existing: Option<&Remote>,
-    target: &str,
-    remote_path: &str,
-    force: bool,
-) -> Result<ConnectAction, CliError> {
-    match existing {
-        None => Ok(ConnectAction::WriteAndValidate),
-        Some(remote) if remote.host == target && remote.path == remote_path => {
-            Ok(ConnectAction::RevalidateExisting)
-        }
-        Some(remote) if force => {
-            let _ = remote; // overwriting; the old target is discarded.
-            Ok(ConnectAction::WriteAndValidate)
-        }
-        Some(remote) => Err(CliError::msg(format!(
-            "a different [remote] is already configured ({}:{}); re-run with --force to \
-             overwrite it, or use the same target to revalidate",
-            remote.host, remote.path
-        ))),
+impl ConnectAction {
+    /// Whether this action (re)writes the `[remote]` section: true for a fresh
+    /// write and for a peer switch (both overwrite), false for a pure
+    /// revalidation (which preserves the recorded identity untouched).
+    fn writes(&self) -> bool {
+        matches!(
+            self,
+            ConnectAction::WriteAndValidate | ConnectAction::SwitchAndValidate { .. }
+        )
     }
 }
 
-/// Run `tomo connect <host:/path> [--force] [--identity <path>]`.
+/// Decide what `tomo connect`/`tomo sync <target>` does given any already-recorded
+/// `[remote]`.
+///
+/// - No existing remote → write it and validate.
+/// - Existing remote with the **same** host+path → revalidate, no rewrite
+///   (idempotent health check).
+/// - Existing remote with a **different** target → **switch**: overwrite the
+///   `[remote]` and validate against the new peer, carrying the old target so the
+///   caller can print the switch notice. Sequential multi-host sync is sound —
+///   vector clocks are multi-replica, so returning to a prior host reconciles via
+///   shared causal history and first contact with a new host follows the
+///   genesis/adoption rules (docs/SPEC.md §5.3; peer switching, 2026-07-27).
+///   Concurrent sessions remain impossible via the single-session flock.
+///
+/// Pure — no I/O, so the switch/idempotence rules are unit-tested directly.
+fn decide_connect(existing: Option<&Remote>, target: &str, remote_path: &str) -> ConnectAction {
+    match existing {
+        None => ConnectAction::WriteAndValidate,
+        Some(remote) if remote.host == target && remote.path == remote_path => {
+            ConnectAction::RevalidateExisting
+        }
+        Some(remote) => ConnectAction::SwitchAndValidate {
+            was: format!("{}:{}", remote.host, remote.path),
+        },
+    }
+}
+
+/// Run `tomo connect <host:/path> [--identity <path>]`.
 ///
 /// `identity` records an explicit SSH private-key path in the `[remote]` so
 /// every later `tomo sync` reuses it; it is tried before ssh-agent,
 /// `~/.ssh/config`, and the default keys. Only applied when the `[remote]` is
 /// (re)written — a pure revalidation of an unchanged target keeps its recorded
 /// identity.
+///
+/// `force` is a deprecated, accepted no-op (peer switching, v0.2.5): a different
+/// target now simply switches the recorded `[remote]`, so the flag is retained
+/// (hidden) only so existing scripts keep working.
 ///
 /// `legacy_remote_path` is the removed second positional; when present it yields
 /// a friendly "the two-argument form was removed" error ([`crate::target`]).
@@ -85,9 +101,8 @@ fn decide_connect(
 ///
 /// # Errors
 /// [`CliError`] if auto-init is refused (home/root) or fails, the removed
-/// two-argument form is used, a different remote is already configured without
-/// `--force`, the config cannot be read/written, or the live SSH validation
-/// fails.
+/// two-argument form is used, the config cannot be read/written, or the live SSH
+/// validation fails.
 pub fn run(
     layout: &Layout,
     target: &str,
@@ -95,6 +110,9 @@ pub fn run(
     force: bool,
     identity: Option<&str>,
 ) -> Result<(), CliError> {
+    // `--force` is a deprecated, accepted no-op since v0.2.5: a different target
+    // switches the recorded peer unconditionally, so nothing here consults it.
+    let _ = force;
     // Accept only the single-argument `host:/path` form (with the local-`~`
     // guard) exactly as `tomo sync` does; a stray second positional is rejected.
     // Validate the target BEFORE auto-init so a typo'd peer never creates state.
@@ -102,10 +120,27 @@ pub fn run(
     // Auto-initialize on explicit connect intent (Item 1); refuse the home-dir /
     // filesystem-root footgun (Item 3) before writing any state.
     crate::init::auto_init(layout, false)?;
-    let (remote, action) = apply_remote_config(layout, &host, &path, force, identity)?;
+    let (remote, action) = apply_remote_config(layout, &host, &path, identity)?;
 
-    match action {
+    match &action {
         ConnectAction::WriteAndValidate => {
+            step(&format!(
+                "recorded remote {host}:{path} in {}",
+                layout.config().display()
+            ));
+        }
+        ConnectAction::SwitchAndValidate { was } => {
+            // Loud one-line switch notice BEFORE connecting (peer switching,
+            // v0.2.5). `connect` has no `--json` mode, so only the human line
+            // applies; it honors the process style like `step` does.
+            println!(
+                "{}",
+                crate::report::peer_switch_line(
+                    crate::style::current(),
+                    was,
+                    &format!("{host}:{path}")
+                )
+            );
             step(&format!(
                 "recorded remote {host}:{path} in {}",
                 layout.config().display()
@@ -146,19 +181,18 @@ fn step(msg: &str) {
 /// - No existing remote → write it (`WriteAndValidate`).
 /// - Identical target already recorded → no rewrite (`RevalidateExisting`),
 ///   preserving whatever identity the recorded `[remote]` carries.
-/// - Different target → refuse unless `force`, which overwrites.
+/// - Different target → **switch**: overwrite the `[remote]`
+///   (`SwitchAndValidate`, carrying the old target for the caller's notice).
 ///
 /// Callers must initialize the project first (both `connect` and `sync` do via
 /// [`crate::init::auto_init`]); this never checks for `.tomo/` itself.
 ///
 /// # Errors
-/// [`CliError`] if a different remote is already configured without `--force`, or
-/// the config cannot be read/written.
+/// [`CliError`] if the config cannot be read/written.
 pub(crate) fn apply_remote_config(
     layout: &Layout,
     target: &str,
     remote_path: &str,
-    force: bool,
     identity: Option<&str>,
 ) -> Result<(Remote, ConnectAction), CliError> {
     // Callers guarantee the project is initialized first: `tomo connect` and
@@ -174,11 +208,12 @@ pub(crate) fn apply_remote_config(
     // Parse the existing document to compare against the recorded remote (if
     // any) rather than string-scanning for a `[remote]` header.
     let existing_remote = Config::from_toml_str(&existing)?.remote;
-    let action = decide_connect(existing_remote.as_ref(), target, remote_path, force)?;
+    let action = decide_connect(existing_remote.as_ref(), target, remote_path);
 
-    if action == ConnectAction::WriteAndValidate {
-        // Drop any existing [remote] (a --force overwrite) before appending the
-        // new one, so we never end up with two [remote] tables.
+    if action.writes() {
+        // Drop any existing [remote] (a fresh write or a peer switch overwrites)
+        // before appending the new one, so we never end up with two [remote]
+        // tables.
         let mut updated = strip_remote_section(&existing);
         if !updated.is_empty() && !updated.ends_with('\n') {
             updated.push('\n');
@@ -200,9 +235,9 @@ pub(crate) fn apply_remote_config(
         std::fs::write(&path, &updated).map_err(|s| CliError::io("write config", &path, s))?;
     }
 
-    // On a fresh/overwritten write use the passed --identity; on a pure
+    // On a fresh/switched write use the passed --identity; on a pure
     // revalidation keep whatever the recorded [remote] already carries.
-    let effective_identity = if action == ConnectAction::WriteAndValidate {
+    let effective_identity = if action.writes() {
         identity.map(str::to_owned)
     } else {
         existing_remote.as_ref().and_then(|r| r.identity.clone())
@@ -218,9 +253,9 @@ pub(crate) fn apply_remote_config(
 /// Remove a top-level `[remote]` table from a TOML document.
 ///
 /// Drops the `[remote]` header line and every following line up to (but not
-/// including) the next table header (`[…]`) or end of file. Used by a `--force`
-/// overwrite so the freshly appended `[remote]` is the only one. Other sections
-/// and comments are preserved.
+/// including) the next table header (`[…]`) or end of file. Used by a fresh
+/// write or a peer-switch overwrite so the freshly appended `[remote]` is the
+/// only one. Other sections and comments are preserved.
 /// Escape a string for a TOML basic (double-quoted) value: backslash and the
 /// double quote itself. Sufficient for filesystem paths, which is the only thing
 /// we write this way.
@@ -391,42 +426,47 @@ mod tests {
     #[test]
     fn no_existing_remote_writes_and_validates() {
         assert_eq!(
-            decide_connect(None, "u@h", "/p", false).unwrap(),
+            decide_connect(None, "u@h", "/p"),
             ConnectAction::WriteAndValidate
         );
     }
 
     #[test]
-    fn identical_target_revalidates_without_force() {
+    fn identical_target_revalidates() {
         let existing = remote("u@h", "/p");
         assert_eq!(
-            decide_connect(Some(&existing), "u@h", "/p", false).unwrap(),
-            ConnectAction::RevalidateExisting
-        );
-        // --force on an identical target is harmless (still just revalidates the
-        // same target — the target did not change, so nothing is overwritten).
-        assert_eq!(
-            decide_connect(Some(&existing), "u@h", "/p", true).unwrap(),
+            decide_connect(Some(&existing), "u@h", "/p"),
             ConnectAction::RevalidateExisting
         );
     }
 
     #[test]
-    fn different_target_is_refused_without_force() {
+    fn different_target_switches_carrying_the_old_target() {
         let existing = remote("u@h", "/p");
-        // Different host.
-        assert!(decide_connect(Some(&existing), "u@other", "/p", false).is_err());
-        // Same host, different path.
-        assert!(decide_connect(Some(&existing), "u@h", "/other", false).is_err());
+        // Different host switches, carrying the old `host:path` for the notice.
+        assert_eq!(
+            decide_connect(Some(&existing), "u@other", "/p"),
+            ConnectAction::SwitchAndValidate {
+                was: "u@h:/p".to_owned()
+            }
+        );
+        // Same host, a different path also switches.
+        assert_eq!(
+            decide_connect(Some(&existing), "u@h", "/other"),
+            ConnectAction::SwitchAndValidate {
+                was: "u@h:/p".to_owned()
+            }
+        );
     }
 
     #[test]
-    fn different_target_with_force_overwrites() {
-        let existing = remote("u@h", "/p");
-        assert_eq!(
-            decide_connect(Some(&existing), "u@other", "/q", true).unwrap(),
-            ConnectAction::WriteAndValidate
-        );
+    fn writes_covers_fresh_and_switch_but_not_revalidate() {
+        assert!(ConnectAction::WriteAndValidate.writes());
+        assert!(ConnectAction::SwitchAndValidate {
+            was: "u@h:/p".to_owned()
+        }
+        .writes());
+        assert!(!ConnectAction::RevalidateExisting.writes());
     }
 
     #[test]
@@ -473,9 +513,9 @@ class = \"ignored\"
     }
 
     #[test]
-    fn force_overwrite_round_trip_leaves_single_remote() {
-        // Simulate the force path: strip then append, and confirm exactly one
-        // [remote] with the new target parses back.
+    fn switch_overwrite_round_trip_leaves_single_remote() {
+        // Simulate the switch/overwrite path: strip then append, and confirm
+        // exactly one [remote] with the new target parses back.
         let original = "[remote]\nhost = \"old@h\"\npath = \"/old\"\n";
         let mut updated = strip_remote_section(original);
         if !updated.is_empty() && !updated.ends_with('\n') {

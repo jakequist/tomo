@@ -599,13 +599,37 @@ additive `id`/`winner`/`resolve` fields (`event`/`path` unchanged). The commands
 **`sync` is the primary command (decided; renames/subsumes `watch`).** Earlier
 drafts split "start syncing" into `tomo connect <target>` (record + validate the
 peer) followed by `tomo watch` (run the loop). That two-step is now one:
-`tomo sync [<host:path>] [--local-peer <path>] [--force]`.
+`tomo sync [<host:path>] [--local-peer <path>]`.
 
 - With a `<host:path>` target: records the `[remote]` if it is new (reusing
   `connect`'s write plumbing) and goes **straight into the live session** — the
   session's own bootstrap + `Hello` handshake *is* the validation, so there is no
   separate validation pass. An identical already-recorded peer just runs; a
-  different target is refused unless `--force`.
+  different target **switches** (see below).
+
+**Peer switching (decided 2026-07-27; supersedes the earlier "different target
+refused unless `--force`").** A `tomo sync <target>` / `tomo connect <target>`
+whose target differs from the recorded `[remote]` no longer errors: it
+overwrites the `[remote]` and connects to the new peer, printing one loud
+notice **before** connecting — styled `⇄ peer changed: was <old> · now <new>`,
+plain `peer changed: was <old> · now <new>`, and `--json` an additive
+`{"event":"peer_switched","was":…,"now":…}` record (`connect` has no JSON mode).
+An identical target is unchanged (silent revalidate/run). `--force` becomes a
+hidden, accepted no-op so existing scripts keep working; the "different target
+refused" error is gone.
+
+  *Why this is sound.* Vector clocks are multi-replica, so sequential
+  multi-host sync converges without negotiation: returning to a previously
+  synced host reconciles through the shared causal history the two replicas
+  already have (no adoption noise for unchanged files — their clocks still
+  order everything), and first contact with a brand-new host follows the
+  genesis/adoption rules (§5.3 — disjoint replica support, mtime-only tiebreak
+  at genesis). *Concurrent* sessions remain impossible via the single-session
+  flock (`.tomo/state/session.lock`), which is unchanged; switching is a
+  strictly sequential act. `--local-peer` is orthogonal: it selects a served
+  peer per-invocation and never touches the recorded `[remote]`, so alternating
+  between a recorded SSH remote and a `--local-peer` directory needs no switch
+  and no flag.
 
 **Auto-init on explicit intent (decided; `init` is now optional).** `tomo sync
 <host:/path>`, `tomo sync --local-peer <path>`, and `tomo connect <host:/path>`
