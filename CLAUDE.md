@@ -146,8 +146,12 @@ session — also auto-inits), `tomo status`, `tomo log <path>`,
 `conflicts resolve <id-or-path> --keep-current|--take-loser|--both`, plus
 `--all` mass-ack and `--interactive` prompt loop — an id-or-path argument
 resolves that path's newest unresolved conflict; `--both` writes a `<path>.theirs`
-sidecar), `tomo events [--json]` (stream the running session's control-channel
-event feed; docs/SPEC.md §13). Session lifecycle (UX-V2 §1, docs/SPEC.md §13.4):
+sidecar), `tomo ignore [<pattern>] [--json]` (add an `ignored` rule to
+`.tomo/config.toml` — comment-preserving atomic append; a bare dir name expands
+to the built-ins' two-rule pairing `<name>` + `<name>/**`, a glob/slashed pattern
+is added verbatim; invalid globs and `.tomo` write nothing; no arg lists the
+effective ignore rules with `(default)` markers), `tomo events [--json]` (stream
+the running session's control-channel event feed; docs/SPEC.md §13). Session lifecycle (UX-V2 §1, docs/SPEC.md §13.4):
 `tomo sync -d|--detach` starts the session in the background and returns (prints
 the pid + how to attach; the flock still refuses a second); `tomo attach
 [--plain|--json]` joins the running session — the TUI on a terminal (q/d

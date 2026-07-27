@@ -404,6 +404,7 @@ mod tests {
             "node_modules/react/index.js",
             b"module.exports={}",
         );
+        write(dir.path(), ".next/cache/chunk.js", b"cache");
         write(dir.path(), "src/main.rs", b"code");
 
         let mut index = Index::new();
@@ -420,12 +421,16 @@ mod tests {
             present(sig_of(b"module.exports={}")),
         );
         index.upsert(
+            RelPath::new(".next/cache/chunk.js").unwrap(),
+            present(sig_of(b"cache")),
+        );
+        index.upsert(
             RelPath::new("src/main.rs").unwrap(),
             present(sig_of(b"code")),
         );
 
-        // Default config now carries the built-in `.git` and `node_modules`
-        // ignores.
+        // Default config now carries the built-in `.git`, `node_modules`, and
+        // web-framework cache (`.next`) ignores.
         let changes = scan_diff(dir.path(), &index, &Config::default(), false).unwrap();
         let paths: Vec<&str> = changes.iter().map(|c| c.path.as_str()).collect();
         assert!(

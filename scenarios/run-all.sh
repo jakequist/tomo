@@ -27,11 +27,21 @@ done
 # instances and failed unrelated scenarios with "Too many open files". Scoped
 # strictly to processes whose CWD is inside a scenario tmpdir, so real sessions
 # elsewhere on the machine are never touched.
+# Age-gated: a CONCURRENT suite run (another worktree) also has live processes
+# under /tmp/tomo-scenario-* — reaping those cross-kills a sibling's scenarios
+# (seen as 17/19/23 flakes). Genuine debris comes from ABANDONED runs, so only
+# reap when the process's scenario workdir is older than 30 minutes.
+now_epoch=$(date +%s)
 for pid in $(pgrep -x tomo 2>/dev/null); do
-  case "$(readlink "/proc/$pid/cwd" 2>/dev/null)" in
+  cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
+  case "$cwd" in
     /tmp/tomo-scenario-*)
-      kill -CONT "$pid" 2>/dev/null
-      kill -9 "$pid" 2>/dev/null
+      top="/tmp/${cwd#/tmp/}"; top="/tmp/$(echo "${cwd#/tmp/}" | cut -d/ -f1)"
+      born=$(stat -c %Y "$top" 2>/dev/null || echo "$now_epoch")
+      if (( now_epoch - born > 1800 )); then
+        kill -CONT "$pid" 2>/dev/null
+        kill -9 "$pid" 2>/dev/null
+      fi
       ;;
   esac
 done

@@ -135,6 +135,11 @@ pub fn run(
         ignore_sighup();
     }
 
+    // `--force` is a deprecated, accepted no-op since v0.2.5: a different target
+    // now switches the recorded peer unconditionally (peer switching), so the
+    // flag is retained (hidden) only so existing scripts keep working.
+    let _ = force;
+
     let replica = replica::load(&layout.replica())?;
     let config = Config::load(layout.root())?;
     let reporter = Reporter::human(json, crate::style::current());
@@ -145,7 +150,6 @@ pub fn run(
         target,
         legacy_remote_path,
         local_peer,
-        force,
         &reporter,
     )?;
 
@@ -193,7 +197,6 @@ fn resolve_mode(
     target: Option<String>,
     legacy_remote_path: Option<String>,
     local_peer: Option<PathBuf>,
-    force: bool,
     reporter: &Reporter,
 ) -> Result<Mode, CliError> {
     match (target, legacy_remote_path) {
@@ -216,10 +219,15 @@ fn resolve_mode(
             if crate::overlap::host_is_loopback(&host) {
                 refuse_if_overlapping(layout.root(), std::path::Path::new(&path))?;
             }
-            let (remote, action) = connect::apply_remote_config(layout, &host, &path, force, None)?;
-            match action {
+            let (remote, action) = connect::apply_remote_config(layout, &host, &path, None)?;
+            match &action {
                 ConnectAction::WriteAndValidate => {
                     reporter.note(&format!("recorded remote {host}:{path}"));
+                }
+                ConnectAction::SwitchAndValidate { was } => {
+                    // Loud switch notice BEFORE connecting (peer switching,
+                    // v0.2.5); honors --json/plain/styled via the reporter.
+                    reporter.peer_switched(was, &format!("{host}:{path}"));
                 }
                 ConnectAction::RevalidateExisting => {
                     reporter.note(&format!("remote {host}:{path} already configured"));

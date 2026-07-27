@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Command reference — Tomo docs</title>
-<meta name="description" content="Every Tomo command: synopsis, flags, examples, and sample output. init, sync, connect, status, log, diff, restore, conflicts, db, completions.">
+<meta name="description" content="Every Tomo command: synopsis, flags, examples, and sample output. init, sync, connect, status, log, diff, restore, conflicts, ignore, db, completions.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='14'%20fill='%23faf6f0'/%3E%3Cg%20fill='none'%20stroke='%23d9622d'%20stroke-width='5'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M17%2021H43'/%3E%3Cpath%20d='M36%2013Q30%2034%2012%2055'/%3E%3Cpath%20d='M24%2034H47'/%3E%3Cpath%20d='M32%2034Q42%2047%2053%2055'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="docs.css">
 </head>
@@ -58,6 +58,7 @@
       <a href="#diff">diff</a> ·
       <a href="#restore">restore</a> ·
       <a href="#conflicts">conflicts</a> ·
+      <a href="#ignore">ignore</a> ·
       <a href="#attach">attach</a> ·
       <a href="#stop">stop</a> ·
       <a href="#logs">logs</a> ·
@@ -81,14 +82,13 @@
     <!-- sync -->
     <div class="cmd-ref" id="sync">
       <h3>tomo sync <a class="anchor" href="#sync">#</a></h3>
-      <p>Sync this project with a peer — the primary command. Name the peer as a single rsync-style target (<code>user@host:/remote/path</code>, also <code>host:~/path</code> for the remote home). It records the peer if new and starts syncing over SSH in one step — the session's own bootstrap and handshake are the validation. An identical already-recorded peer just runs; a <em>different</em> target is refused unless <code>--force</code>. With no target it runs against the recorded <code>[remote]</code>, or <code>--local-peer &lt;path&gt;</code> for a local directory, or watch-only if neither is configured.</p>
+      <p>Sync this project with a peer — the primary command. Name the peer as a single rsync-style target (<code>user@host:/remote/path</code>, also <code>host:~/path</code> for the remote home). It records the peer if new and starts syncing over SSH in one step — the session's own bootstrap and handshake are the validation. An identical already-recorded peer just runs; a <em>different</em> target simply <em>switches</em> the recorded peer — a loud one-line notice (<code>⇄ peer changed: was … · now …</code>) prints before reconnecting. With no target it runs against the recorded <code>[remote]</code>, or <code>--local-peer &lt;path&gt;</code> for a local directory, or watch-only if neither is configured.</p>
       <p><b>Auto-initializes.</b> Given a target or <code>--local-peer</code> in a directory that is not yet a Tomo project, <code>sync</code> initializes it in place (creating <code>.tomo/</code>, printing a one-line <code>initialized .tomo/ (private)</code>) and continues seamlessly — no separate <code>tomo init</code> needed. As a safety net it <em>refuses</em> to auto-initialize your entire home directory or a filesystem root (<code>cd</code> into a project first, or run <code>tomo init</code> there explicitly if you truly mean it). A bare <code>tomo sync</code> in an uninitialized directory — nothing to resume — still errors and points you at the one-command form.</p>
       <p>On a real terminal, <code>tomo sync</code> runs the session in the background and attaches the interactive TUI — the live stream plus a status heartbeat, with the conflict center one keypress away (<code>c</code>). <code>q</code> stops the session (with a confirm), <code>d</code> detaches and leaves it syncing. Pipes, scripts, <code>--json</code>, and <code>--plain</code> get the classic line stream, byte-for-byte.</p>
       <div class="synopsis">tomo sync [OPTIONS] [TARGET]</div>
       <dl class="flags">
         <dt>[TARGET]</dt><dd>The peer as a single <code>user@host:/remote/path</code> target (also <code>host:~/path</code> for the remote home). Omit to resume the recorded peer.</dd>
         <dt>--local-peer &lt;PATH&gt;</dt><dd>Sync with a local project directory instead of over SSH (spawns a served peer rooted there). Mutually exclusive with a <code>&lt;target&gt;</code>.</dd>
-        <dt>--force</dt><dd>Overwrite an existing <code>[remote]</code> that points at a different target.</dd>
         <dt>--json</dt><dd>Emit machine-readable JSON event lines.</dd>
         <dt>-d, --detach</dt><dd>Start the session in the background and return (prints the pid and how to attach).</dd>
         <dt>--plain</dt><dd>Classic line stream instead of the TUI (pipes and <code>--json</code> always stream).</dd>
@@ -110,11 +110,10 @@
     <!-- connect -->
     <div class="cmd-ref" id="connect">
       <h3>tomo connect <a class="anchor" href="#connect">#</a></h3>
-      <p>Record a sync peer for this project and validate the connection — <em>without</em> starting a session. It records the <code>[remote]</code>, bootstraps the remote binary, exchanges the handshake, and exits. A one-shot health check. <code>tomo sync</code> does this automatically as it starts a session, so you rarely need <code>connect</code> directly. Idempotent: re-running with the <em>same</em> target revalidates instead of erroring.</p>
+      <p>Record a sync peer for this project and validate the connection — <em>without</em> starting a session. It records the <code>[remote]</code>, bootstraps the remote binary, exchanges the handshake, and exits. A one-shot health check. <code>tomo sync</code> does this automatically as it starts a session, so you rarely need <code>connect</code> directly. Idempotent: re-running with the <em>same</em> target revalidates instead of erroring; a <em>different</em> target simply <em>switches</em> the recorded peer (a loud one-line notice prints before revalidating against the new target).</p>
       <div class="synopsis">tomo connect [OPTIONS] &lt;TARGET&gt;</div>
       <dl class="flags">
         <dt>&lt;TARGET&gt;</dt><dd>The peer as a single <code>user@host:/remote/path</code> target (also <code>host:~/path</code> for the remote home).</dd>
-        <dt>--force</dt><dd>Overwrite an existing <code>[remote]</code> that points at a different target. Not needed to re-validate an identical target.</dd>
         <dt>--identity &lt;PATH&gt;</dt><dd>Explicit SSH private-key path, recorded in the <code>[remote]</code> so later sessions reuse it. Tried before ssh-agent, <code>~/.ssh/config</code>, and the default <code>id_ed25519</code>/<code>id_rsa</code>. Use when your key is neither in the agent nor a default name nor selectable via <code>~/.ssh/config</code>.</dd>
       </dl>
       <p><b>Examples</b></p>
@@ -252,6 +251,24 @@
 <span class="p">$ </span>tomo conflicts resolve 7 --both
 <span class="p">$ </span>tomo conflicts resolve --all --keep-current
 <span class="p">$ </span>tomo conflicts resolve --interactive</pre></div>
+    </div>
+
+    <!-- ignore -->
+    <div class="cmd-ref" id="ignore">
+      <h3>tomo ignore <a class="anchor" href="#ignore">#</a></h3>
+      <p>Add an ignore rule to <code>.tomo/config.toml</code>, or — with no argument — list the effective ignore rules. Adding a rule <em>appends</em> to the config; your existing comments and formatting are kept byte-for-byte (it never parses and rewrites the file), and the write goes through the same crash-safe staging + atomic-rename path as every other Tomo write.</p>
+      <p>A <b>bare</b> directory name (no glob metacharacters and no <code>/</code>; a trailing <code>/</code> is stripped) expands to the same <em>two</em> rules the built-in defaults use — <code>&lt;name&gt;</code> and <code>&lt;name&gt;/**</code> — so both the directory and everything under it are ignored (per-path enforcement needs both). A pattern with glob characters or a slash is added verbatim as a single rule (power-user mode). Invalid globs are rejected writing nothing, and a pattern targeting <code>.tomo</code> (always ignored) writes nothing. Because config is read at session <b>startup</b>, adding a rule while a session runs prints a restart hint — restart with <code>tomo stop &amp;&amp; tomo sync</code>.</p>
+      <div class="synopsis">tomo ignore [PATTERN] [--json]</div>
+      <dl class="flags">
+        <dt>[PATTERN]</dt><dd>The path or glob to ignore. Omit to list the effective ignore rules (built-in defaults marked <code>(default)</code>, then your rules).</dd>
+        <dt>--json</dt><dd>Emit machine-readable JSON.</dd>
+      </dl>
+      <p><b>Examples</b></p>
+      <div class="code cmd"><button class="copy">copy</button><pre><span class="p">$ </span>tomo ignore node_modules             <span class="c"># bare name → node_modules + node_modules/**</span>
+<span class="p">$ </span>tomo ignore 'build/**'               <span class="c"># glob → added verbatim, one rule</span>
+<span class="p">$ </span>tomo ignore                          <span class="c"># list the effective ignore rules</span></pre></div>
+      <div class="code"><pre><span class="p">$ </span><span class="hl">tomo ignore node_modules</span>
+<span class="ok">✓ added ignore rule `node_modules` (+ `node_modules/**` for its contents)</span></pre></div>
     </div>
 
     <!-- db -->

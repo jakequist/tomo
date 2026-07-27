@@ -35,9 +35,10 @@ pub enum Command {
     /// (also `host:~/path` for the remote home). It records the peer (if new)
     /// and starts syncing over SSH in one step — the live session's own
     /// bootstrap and handshake are the validation. An identical already-recorded
-    /// peer just runs; a *different* target is refused unless `--force`. With no
-    /// target it runs against the recorded `[remote]`, or `--local-peer <path>`
-    /// for a local directory, or watch-only if neither is configured.
+    /// peer just runs; a *different* target simply **switches** the recorded
+    /// peer (a loud one-line notice prints before reconnecting). With no target
+    /// it runs against the recorded `[remote]`, or `--local-peer <path>` for a
+    /// local directory, or watch-only if neither is configured.
     Sync {
         /// The peer as a single `user@host:/remote/path` target (also
         /// `host:~/path` for the remote home). Omit to resume the recorded peer.
@@ -56,8 +57,10 @@ pub enum Command {
         /// served peer rooted there). Mutually exclusive with a `<target>`.
         #[arg(long, value_name = "PATH")]
         local_peer: Option<PathBuf>,
-        /// Overwrite an existing `[remote]` that points at a different target.
-        #[arg(long)]
+        /// Deprecated no-op (v0.2.5): a different target now just switches the
+        /// recorded peer, so this is never needed. Accepted (and hidden) so
+        /// existing scripts that still pass it keep working.
+        #[arg(long, hide = true)]
         force: bool,
         /// Emit machine-readable JSON event lines.
         #[arg(long)]
@@ -134,8 +137,8 @@ pub enum Command {
     /// exits. Accepts the same target shape as `sync`: a single
     /// `user@host:/remote/path` (also `host:~/path`). Idempotent: re-running
     /// with the *same* target revalidates the existing peer instead of erroring.
-    /// A *different* target is refused unless `--force`, which overwrites the
-    /// recorded `[remote]` and revalidates.
+    /// A *different* target simply **switches** the recorded peer (a loud
+    /// one-line notice prints before revalidating against the new target).
     Connect {
         /// The peer as a single `user@host:/remote/path` target (also
         /// `host:~/path` for the remote home).
@@ -145,10 +148,10 @@ pub enum Command {
         /// "combine them into `host:/path`" error instead of a bare clap error.
         #[arg(hide = true)]
         legacy_remote_path: Option<String>,
-        /// Overwrite an existing `[remote]` that points at a different target.
-        /// Not needed to re-validate an identical target (that is always
-        /// allowed).
-        #[arg(long)]
+        /// Deprecated no-op (v0.2.5): a different target now just switches the
+        /// recorded peer, so this is never needed. Accepted (and hidden) so
+        /// existing scripts that still pass it keep working.
+        #[arg(long, hide = true)]
         force: bool,
         /// Explicit SSH private-key path to authenticate with, recorded in the
         /// `[remote]` so `tomo watch` reuses it. Tried before ssh-agent,
@@ -289,6 +292,26 @@ pub enum Command {
         /// Only report whether an update is available; download nothing.
         #[arg(long)]
         check: bool,
+    },
+
+    /// Add an ignore rule, or list the effective ignore rules.
+    ///
+    /// With a `<pattern>`, appends an `ignored` rule to `.tomo/config.toml`,
+    /// preserving every existing byte (comments and formatting are kept — the
+    /// block is appended, never parse-and-rewritten). A bare directory name
+    /// (`node_modules`, no glob metacharacters or `/`) expands to the two rules
+    /// the built-in defaults use — `<name>` and `<name>/**` — so both the
+    /// directory and its contents are ignored; a pattern with glob chars or a
+    /// slash is added verbatim as a single rule. Invalid globs are rejected and
+    /// `.tomo/**` (always ignored) writes nothing. With no `<pattern>`, lists the
+    /// effective ignore rules: the built-in defaults (marked `(default)`) then
+    /// the user's rules. `--json` on both. Requires an initialized project.
+    Ignore {
+        /// The path or glob to ignore. Omit to list the effective ignore rules.
+        pattern: Option<String>,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Inspect the history database.

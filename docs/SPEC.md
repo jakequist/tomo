@@ -244,6 +244,11 @@ Wall-clock time is recorded for display only and never used for ordering.
   A local edit collapses the head set: its clock is the merge of all heads
   plus a tick, which keeps each replica's per-path version stream totally
   ordered. The on-disk file always shows the deterministic **winner** head.
+  Because only the winner is on disk, reconciliation must re-ship each
+  non-winner head's bytes from the history store, not the tree — the winner
+  from disk, the preserved losers from the content-addressed CAS — so a peer
+  that holds only one of a register's heads (e.g. after a host swap) receives
+  the full head set and both replicas converge (clarified 2026-07-27; §8).
 - **Last-writer-wins, never blocks sync.** When clocks say concurrent, both
   sides independently materialize the same winner from the head set — Present
   beats Tombstone (delete-vs-edit preserves the edit as winner), then higher
@@ -461,6 +466,19 @@ cover common editor/tool temp files and, critically, **git metadata**:
   the peer; where a team checks them in, git carries the shared copy and tomo
   staying out avoids fighting it with per-machine churn. Teams that want them
   synced re-include with the standard two-rule pair.
+- web-framework dev-server caches / machine-local build state (decided
+  2026-07-27): `**/.next`, `**/.nuxt`, `**/.svelte-kit`, `**/.astro`,
+  `**/.angular`, `**/.turbo`, `**/.parcel-cache`, `**/.expo`, `**/.vite`,
+  `**/.docusaurus`, and the generic `**/.cache` — each paired with a
+  `**/<dir>/**` for its contents. Each is a dev server's / CLI's regenerable
+  scratch dir: machine-local, disposable, often platform- or absolute-path-
+  specific, so syncing it across a Mac↔Linux pair is wasted bytes at best and
+  stale/broken state on the peer at worst. These are dev-server *state*, NOT
+  deploy artifacts — the build-output decision below stands. `.cache` is
+  dot-prefixed (low collision risk) and its bare `**/.cache` glob matches a lone
+  file named `.cache` as well as the directory, which is intended (a top-level
+  `.cache` file is virtually always tool scratch). Overridable like every
+  default.
 
 **Deliberately NOT default-ignored (decided).** Tempting categories left out on
 purpose. **Build-output dirs** (`target/`, `build/`, `dist/`): the product's
@@ -472,6 +490,12 @@ run the app, so a default ignore would silently break deploys. **Eclipse's
 `.settings/`/`.project`/`.classpath`**: names too generic and conventionally
 committed, unlike the unambiguous dot-dirs above. **`*.sublime-project`**: the
 shareable half of Sublime's pair — only the per-user workspace file is ignored.
+**`.output` (Nuxt/Nitro)**: a *deploy* artifact, not dev-server scratch —
+getting a built `.output` back to the laptop is exactly the artifact flow-back
+use case, so it stays synced (unlike Nuxt's `.nuxt` dev-state dir, which *is*
+ignored). **`public`**: build output in Gatsby but the *source* static-assets
+dir in most other frameworks (Next.js, Vite, CRA, …); default-ignoring it would
+silently drop hand-authored assets for the common case, so it stays synced.
 
 **Ignore classes are enforced on receive as well as send (decided).** Class and
 direction gate a change at *both* sync boundaries, not only when shipping. An
@@ -541,13 +565,50 @@ cover. Sends attempted while offline are dropped; reconcile covers them
 (local child) or re-runs the bootstrap-lite (SSH, reusing the binary on a
 version match).
 
+**Head re-ship sources bytes per head — winner from disk, losers from history
+(clarified 2026-07-27).** "Re-ships every head the peer does not already cover"
+includes the *non-winner* heads of a multi-value register (§5.3) — a preserved
+conflict or genesis-adoption loser whose bytes live only in the content-addressed
+history store, never on disk (disk always shows the deterministic winner). The
+sender therefore sources each re-shipped head's bytes by identity: the winner (or
+any live head) from the on-disk file, and every non-winner head from the history
+CAS by content hash. Anything matching neither disk nor a current index head is a
+stale send a newer edit superseded, and is dropped (invariant #3). The receiver
+absorbs a non-winner head as a sibling and preserves its bytes to history
+*without* touching the tree (the winner stays on disk), so both replicas converge
+to the identical head set and equal index roots. This is what makes a host swap
+(peer switching) carry a register in full to a peer that held only one of its
+heads; without it the loser's bytes were silently lost on the new peer (invariant
+#5) and the roots diverged permanently. Edge: if a loser head's bytes are
+genuinely absent from the local store (a pre-v0.2.3 history gap), the sender ships
+the heads that remain and notes the gap once — non-fatal, never wedging reconcile.
+
 ## 9. CLI
 
 `init`, `sync`, `connect`, `status`, `log <path>`, `restore <path>
-[--version]`, `conflicts [list|show|resolve]`, `update [--check]`. All
-informational commands support
+[--version]`, `conflicts [list|show|resolve]`, `ignore [<pattern>]`,
+`update [--check]`. All informational commands support
 `--json` from day one (scenario assertions depend on it). Human output is
 concise; conflict notifications are visible but never block.
+
+**`ignore [<pattern>] [--json]` (decided; §7 path classes).** With a `<pattern>`,
+appends an `ignored` `[[rules]]` block to `.tomo/config.toml` — comment- and
+format-preservingly (the block is *appended*, never parse-and-rewritten) through
+the crash-safe staging+rename path, then re-loads as a self-check (restoring the
+prior bytes on the should-be-impossible parse failure). Validation reuses
+`tomo-config`'s public parser read-only: an invalid glob is rejected writing
+nothing, and a pattern targeting `.tomo` notes it is always ignored (invariant
+#1) and writes nothing. A **bare** directory name (no glob metacharacters and no
+`/`; a trailing `/` is stripped) appends the same **two** rules the built-in
+defaults use — `<name>` and `<name>/**` — because per-path ingress enforcement
+needs both the directory and its contents covered; a pattern with glob chars or a
+slash is appended verbatim as a single rule. A representative path already
+`ignored` by the built-ins alone still gets the rule (it survives a future
+default change) with a note. Because config loads at session **startup**, adding
+a rule while a session runs prints a restart hint. With no `<pattern>`, lists the
+effective ignore rules — built-in defaults marked `(default)`, then the user's
+`ignored` rules — read-only. Requires an initialized project (an ignore rule
+without a project is meaningless; never auto-inits).
 
 **Conflict UX (UX-V2 §4).** Conflicts surface non-blockingly and are resolved
 after the fact. The live session's `⚠ conflict` line is *actionable*: it names
@@ -580,13 +641,37 @@ additive `id`/`winner`/`resolve` fields (`event`/`path` unchanged). The commands
 **`sync` is the primary command (decided; renames/subsumes `watch`).** Earlier
 drafts split "start syncing" into `tomo connect <target>` (record + validate the
 peer) followed by `tomo watch` (run the loop). That two-step is now one:
-`tomo sync [<host:path>] [--local-peer <path>] [--force]`.
+`tomo sync [<host:path>] [--local-peer <path>]`.
 
 - With a `<host:path>` target: records the `[remote]` if it is new (reusing
   `connect`'s write plumbing) and goes **straight into the live session** — the
   session's own bootstrap + `Hello` handshake *is* the validation, so there is no
   separate validation pass. An identical already-recorded peer just runs; a
-  different target is refused unless `--force`.
+  different target **switches** (see below).
+
+**Peer switching (decided 2026-07-27; supersedes the earlier "different target
+refused unless `--force`").** A `tomo sync <target>` / `tomo connect <target>`
+whose target differs from the recorded `[remote]` no longer errors: it
+overwrites the `[remote]` and connects to the new peer, printing one loud
+notice **before** connecting — styled `⇄ peer changed: was <old> · now <new>`,
+plain `peer changed: was <old> · now <new>`, and `--json` an additive
+`{"event":"peer_switched","was":…,"now":…}` record (`connect` has no JSON mode).
+An identical target is unchanged (silent revalidate/run). `--force` becomes a
+hidden, accepted no-op so existing scripts keep working; the "different target
+refused" error is gone.
+
+  *Why this is sound.* Vector clocks are multi-replica, so sequential
+  multi-host sync converges without negotiation: returning to a previously
+  synced host reconciles through the shared causal history the two replicas
+  already have (no adoption noise for unchanged files — their clocks still
+  order everything), and first contact with a brand-new host follows the
+  genesis/adoption rules (§5.3 — disjoint replica support, mtime-only tiebreak
+  at genesis). *Concurrent* sessions remain impossible via the single-session
+  flock (`.tomo/state/session.lock`), which is unchanged; switching is a
+  strictly sequential act. `--local-peer` is orthogonal: it selects a served
+  peer per-invocation and never touches the recorded `[remote]`, so alternating
+  between a recorded SSH remote and a `--local-peer` directory needs no switch
+  and no flag.
 
 **Auto-init on explicit intent (decided; `init` is now optional).** `tomo sync
 <host:/path>`, `tomo sync --local-peer <path>`, and `tomo connect <host:/path>`

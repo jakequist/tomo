@@ -92,6 +92,34 @@ fn conflict_json(
     }
 }
 
+// ---- peer-switch notice (pure, unit-tested) -------------------------------
+
+/// The human peer-switch notice line (no JSON, no trailing newline): the loud
+/// `⇄ peer changed: was <old> · now <new>` shown BEFORE reconnecting when an
+/// explicit target differs from the recorded `[remote]` (peer switching,
+/// v0.2.5). Styled, it accents the sync glyph and the new target and dims the
+/// old; plain, it drops color and the glyph for a byte-stable, greppable line.
+/// Pure — shared by the `sync` reporter and the `connect` command (which has no
+/// JSON mode).
+pub(crate) fn peer_switch_line(style: Style, was: &str, now: &str) -> String {
+    if style.enabled() {
+        format!(
+            "{} peer changed: was {} · now {}",
+            style.accent(style.g_sync()),
+            style.dim(was),
+            style.accent(now),
+        )
+    } else {
+        format!("peer changed: was {was} · now {now}")
+    }
+}
+
+/// The `--json` peer-switch event: a new additive `peer_switched` record with the
+/// old and new `host:path` targets. Pure.
+fn peer_switch_json(was: &str, now: &str) -> serde_json::Value {
+    json!({ "event": "peer_switched", "was": was, "now": now })
+}
+
 /// A sink for a sync loop's diagnostics: a human/log output target plus a
 /// structured event tap.
 pub struct Reporter {
@@ -317,6 +345,26 @@ impl Reporter {
                 }
             }
             Out::Log(file) => log_line(file, &format!("adopted newer copy: {path}")),
+        }
+    }
+
+    /// The recorded peer was switched to a different explicit target (peer
+    /// switching, v0.2.5): print a loud one-line notice BEFORE reconnecting.
+    /// Styled/plain human text comes from [`peer_switch_line`]; `--json` emits an
+    /// additive `{"event":"peer_switched","was":...,"now":...}` record. Purely
+    /// informational — the switch is sound (sequential multi-host reconciles via
+    /// shared causal history; docs/SPEC.md §5.3). Both targets are `host:path`.
+    pub fn peer_switched(&self, was: &str, now: &str) {
+        match &self.out {
+            Out::Human { json, style, .. } => {
+                self.clear_progress();
+                if *json {
+                    println!("{}", peer_switch_json(was, now));
+                } else {
+                    println!("{}", peer_switch_line(*style, was, now));
+                }
+            }
+            Out::Log(file) => log_line(file, &format!("peer changed: was {was} · now {now}")),
         }
     }
 
@@ -610,5 +658,21 @@ mod tests {
     fn conflict_json_without_id_keeps_the_legacy_shape() {
         let v = conflict_json("f", None, false, false, None);
         assert_eq!(v, json!({ "event": "conflict", "path": "f" }));
+    }
+
+    #[test]
+    fn peer_switch_line_plain_is_grep_stable_without_glyph_or_color() {
+        // The disabled default style yields the byte-exact plain line the
+        // scenarios assert on (no ⇄ glyph, no ANSI escapes).
+        let line = peer_switch_line(Style::default(), "foo:~/proj", "bar:~/proj");
+        assert_eq!(line, "peer changed: was foo:~/proj · now bar:~/proj");
+    }
+
+    #[test]
+    fn peer_switch_json_is_additive_and_carries_both_targets() {
+        let v = peer_switch_json("foo:/a", "bar:/b");
+        assert_eq!(v["event"], "peer_switched");
+        assert_eq!(v["was"], "foo:/a");
+        assert_eq!(v["now"], "bar:/b");
     }
 }
