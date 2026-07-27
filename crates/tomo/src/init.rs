@@ -129,6 +129,129 @@ pub fn ensure_initialized(layout: &Layout) -> Result<bool, CliError> {
     Ok(fresh)
 }
 
+/// The footgun decision for auto-initialization (CLAUDE.md UX; Item 3): whether
+/// auto-initializing a directory on an explicit `tomo sync`/`tomo connect` is
+/// safe, or must be refused because the target is the user's entire home
+/// directory or a filesystem root. Explicit `tomo init` is never gated by this —
+/// only the *implicit* init that `sync`/`connect` perform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoInitDecision {
+    /// Safe to auto-initialize here.
+    Allow,
+    /// The directory *is* the user's home directory — refuse (initializing all
+    /// of `$HOME` for syncing is almost never intended).
+    RefuseHome,
+    /// The directory is a filesystem root — refuse.
+    RefuseRoot,
+}
+
+/// Decide whether `cwd` may be auto-initialized, given the user's `home`.
+///
+/// Pure — the whole footgun policy in one testable function. Both paths are
+/// expected already resolved/canonicalized by the caller (see
+/// [`guard_auto_init`]), so a symlink-to-home or a trailing slash cannot
+/// disguise a match. `home` is `None` when `$HOME` is unset — then only the
+/// filesystem-root guard applies.
+///
+/// - `cwd` has no parent (a filesystem root such as `/`) → [`RefuseRoot`].
+/// - `cwd` equals `home` → [`RefuseHome`].
+/// - otherwise → [`Allow`].
+///
+/// [`RefuseRoot`]: AutoInitDecision::RefuseRoot
+/// [`RefuseHome`]: AutoInitDecision::RefuseHome
+#[must_use]
+pub fn decide_auto_init(cwd: &std::path::Path, home: Option<&std::path::Path>) -> AutoInitDecision {
+    // Root check first: a `$HOME` that is itself the root still refuses (both
+    // arms refuse; the message just names the more specific reason).
+    if cwd.parent().is_none() {
+        return AutoInitDecision::RefuseRoot;
+    }
+    if home == Some(cwd) {
+        return AutoInitDecision::RefuseHome;
+    }
+    AutoInitDecision::Allow
+}
+
+/// Apply the [`decide_auto_init`] footgun policy to `root`, canonicalizing both
+/// `root` and `$HOME` first so a symlink or `..` cannot disguise the home
+/// directory. Returns the refusal error for a home/root target, else `Ok(())`.
+///
+/// # Errors
+/// [`CliError::Message`] when `root` resolves to the user's home directory or a
+/// filesystem root.
+fn guard_auto_init(root: &std::path::Path) -> Result<(), CliError> {
+    let cwd = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .map(|h| std::fs::canonicalize(&h).unwrap_or(h));
+    match decide_auto_init(&cwd, home.as_deref()) {
+        AutoInitDecision::Allow => Ok(()),
+        AutoInitDecision::RefuseHome => Err(CliError::msg(
+            "refusing to initialize your entire home directory for syncing — cd into a \
+             project directory, or run `tomo init` here explicitly if you really mean it",
+        )),
+        AutoInitDecision::RefuseRoot => Err(CliError::msg(
+            "refusing to initialize a filesystem root for syncing — cd into a project \
+             directory, or run `tomo init` here explicitly if you really mean it",
+        )),
+    }
+}
+
+/// Auto-initialize the project at `layout` on explicit `sync`/`connect` intent
+/// (Item 1), refusing the home-directory / filesystem-root footgun (Item 3).
+///
+/// Idempotent and seamless: when the project is already initialized this is a
+/// silent no-op (so an ordinary `tomo sync <peer>` on a live project prints
+/// nothing extra). On a fresh directory it runs the *full* init — the same work
+/// `tomo init` does ([`ensure_initialized`]: `.tomo/` at `0o700`, config
+/// template, replica id, plus `.tomo/README.md` and the `.gitignore` append) —
+/// and prints one concise summary line (matching `tomo init`'s style, condensed
+/// from its checklist). `json` routes that line through the machine-readable
+/// note shape so a `--json` session's stream stays parseable.
+///
+/// The footgun refusal fires *before* any state is created, so an accidental
+/// `tomo sync` in `$HOME` writes nothing. Callers invoke this in the foreground
+/// parent (never the detached child), so the refusal surfaces before any spawn.
+///
+/// # Errors
+/// [`CliError::Message`] if `layout`'s root is the user's home directory or a
+/// filesystem root; otherwise propagates [`ensure_initialized`] / `.gitignore`
+/// failures.
+pub fn auto_init(layout: &Layout, json: bool) -> Result<(), CliError> {
+    // Already a project → seamless continue, no footgun check (an explicit
+    // `tomo init` in `$HOME` is allowed, and we must not second-guess it here).
+    if layout.is_initialized() {
+        return Ok(());
+    }
+    guard_auto_init(layout.root())?;
+
+    ensure_initialized(layout)?;
+    // README + .gitignore are part of the full init; do them but stay quiet
+    // (the one summary line stands in for init's multi-line checklist).
+    let _ = crate::readme::write_default(layout, &crate::buildinfo::binary_version());
+    ensure_gitignore(layout.root())?;
+
+    print_auto_init_summary(json);
+    Ok(())
+}
+
+/// Print the one-line auto-init summary. Styled/plain for a human, or a
+/// machine-readable `note` object under `--json` so it does not break a JSON
+/// event stream. Deliberately terse — the full checklist belongs to `tomo init`.
+fn print_auto_init_summary(json: bool) {
+    const MSG: &str = "initialized .tomo/ (private)";
+    if json {
+        println!("{}", serde_json::json!({ "event": "note", "message": MSG }));
+        return;
+    }
+    let style = crate::style::current();
+    if style.enabled() {
+        println!("{} {MSG}", style.ok(style.g_ok()));
+    } else {
+        println!("{MSG}");
+    }
+}
+
 /// The line `tomo init` ensures is present in a git repo's `.gitignore`.
 const GITIGNORE_ENTRY: &str = ".tomo/";
 
@@ -400,6 +523,95 @@ mod tests {
             std::fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
             ".tomo/\n"
         );
+    }
+
+    // ---- auto-init footgun decision (Item 3) ----------------------------
+
+    #[test]
+    fn decide_auto_init_allows_an_ordinary_project_dir() {
+        let cwd = std::path::Path::new("/home/jake/proj");
+        let home = std::path::Path::new("/home/jake");
+        assert_eq!(decide_auto_init(cwd, Some(home)), AutoInitDecision::Allow);
+    }
+
+    #[test]
+    fn decide_auto_init_refuses_home_directory_itself() {
+        let home = std::path::Path::new("/home/jake");
+        assert_eq!(
+            decide_auto_init(home, Some(home)),
+            AutoInitDecision::RefuseHome
+        );
+    }
+
+    #[test]
+    fn decide_auto_init_refuses_filesystem_root() {
+        let root = std::path::Path::new("/");
+        // Root refuses regardless of HOME (even if HOME were also root).
+        assert_eq!(
+            decide_auto_init(root, Some(std::path::Path::new("/home/jake"))),
+            AutoInitDecision::RefuseRoot
+        );
+        assert_eq!(decide_auto_init(root, None), AutoInitDecision::RefuseRoot);
+    }
+
+    #[test]
+    fn decide_auto_init_allows_when_home_is_unset() {
+        // HOME unset (None): only the root guard applies, so a normal dir is fine.
+        let cwd = std::path::Path::new("/srv/app");
+        assert_eq!(decide_auto_init(cwd, None), AutoInitDecision::Allow);
+    }
+
+    #[test]
+    fn decide_auto_init_refuses_home_with_a_trailing_slash() {
+        // A trailing slash must not disguise the match: Path equality ignores it.
+        let cwd = std::path::Path::new("/home/jake");
+        let home = std::path::Path::new("/home/jake/");
+        assert_eq!(
+            decide_auto_init(cwd, Some(home)),
+            AutoInitDecision::RefuseHome
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decide_auto_init_refuses_a_symlink_to_home_once_resolved() {
+        // The guard canonicalizes before calling the pure decision; simulate that
+        // here — a symlink pointing at home resolves to home, so init is refused.
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let link = dir.path().join("cwd-link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+
+        let cwd = std::fs::canonicalize(&link).unwrap();
+        let canon_home = std::fs::canonicalize(&home).unwrap();
+        assert_eq!(
+            decide_auto_init(&cwd, Some(&canon_home)),
+            AutoInitDecision::RefuseHome
+        );
+    }
+
+    #[test]
+    fn auto_init_is_a_silent_no_op_on_an_existing_project() {
+        // Already initialized → returns Ok without touching anything, so a live
+        // `tomo sync <peer>` continues seamlessly.
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path());
+        assert!(ensure_initialized(&layout).unwrap());
+        // Second call via auto_init must be a no-op (no new replica, etc.).
+        let id1 = std::fs::read_to_string(layout.replica()).unwrap();
+        auto_init(&layout, false).unwrap();
+        assert_eq!(std::fs::read_to_string(layout.replica()).unwrap(), id1);
+    }
+
+    #[test]
+    fn auto_init_creates_a_full_project_on_a_fresh_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path());
+        auto_init(&layout, false).unwrap();
+        assert!(layout.is_initialized());
+        assert!(layout.config().is_file());
+        assert!(layout.replica().is_file());
     }
 
     #[test]

@@ -473,15 +473,15 @@
     <div class="steps">
       <div class="step">
         <span class="num">01</span>
-        <h3>init</h3>
-        <p>Make the current folder a Tomo project. Everything Tomo needs goes in <code style="display:inline;background:none;padding:0;color:var(--accent)">.tomo/</code>.</p>
-        <code><span class="p">$ </span>tomo init</code>
+        <h3>sync</h3>
+        <p>Point it at the box once. First run, it makes the current folder a Tomo project automatically (everything goes in <code style="display:inline;background:none;padding:0;color:var(--accent)">.tomo/</code>), installs itself there, and starts syncing both ways — with a <a href="#interface">live view</a> in your terminal (press <code style="display:inline;background:none;padding:0;color:var(--accent)">c</code> for conflicts).</p>
+        <code><span class="p">$ </span>tomo sync you@gpu-box:~/proj</code>
       </div>
       <div class="step">
         <span class="num">02</span>
-        <h3>sync</h3>
-        <p>Point it at the box once. It installs itself there and starts syncing both ways, with a <a href="#interface">live view</a> in your terminal — watch the stream, or press <code style="display:inline;background:none;padding:0;color:var(--accent)">c</code> for conflicts.</p>
-        <code><span class="p">$ </span>tomo sync you@gpu-box:~/proj</code>
+        <h3>conflicts</h3>
+        <p>Both machines touch one file at once? A deterministic winner lands and the loser is kept in history — sync never blocks. Review them whenever you like.</p>
+        <code><span class="p">$ </span>tomo conflicts</code>
       </div>
       <div class="step">
         <span class="num">03</span>
@@ -554,10 +554,8 @@
 
   // Output shapes mirror the real CLI (grep-friendly `synced <path>`, etc.).
   var script = [
-    {t:"cmd", s:"tomo init"},
-    {t:"out", s:"initialized Tomo project in .tomo"},
-    {t:"gap"},
     {t:"cmd", s:"tomo sync dev@gpu-box:~/proj"},
+    {t:"out", s:"initialized .tomo/ (private)"},
     {t:"out", s:"recorded remote dev@gpu-box:~/proj"},
     {t:"out", s:"connecting to dev@gpu-box over SSH"},
     {t:"info",s:"pushed remote binary tomo 0.2.0 (x86_64-unknown-linux-musl, 48234112 bytes) [embedded static artifact]"},

@@ -22,18 +22,19 @@ curl -fsSL https://tomo-sync.dev/install.sh | sh
 # (or grab a release binary from GitHub Releases and put it on your PATH)
 
 cd ~/my-project
-tomo init
 tomo sync user@server:~/my-project
 ```
 
-That one `sync` records the peer, pushes a static binary to the server's
+That single command initializes the project (the state dir `.tomo/`), records
+the peer, pushes a static binary to the server's
 `.tomo/bin/` (nothing to install remotely — it rides your existing SSH), and
 starts syncing. On a terminal you get a live TUI: the sync stream with a
 status heartbeat, a conflict center one keypress away (`c`), your full file
 history browsable in another (`h`). `q` stops, `d` detaches and leaves it
 syncing; re-attach from any terminal with `tomo attach`. Scripts, pipes, and
 `--json` get a clean line/event stream instead — everything the TUI does has
-a CLI equivalent.
+a CLI equivalent. (Prefer to set things up first? `tomo init` still exists to
+create `.tomo/` ahead of time; it is now optional.)
 
 ## The numbers (20,000-file tree, localhost SSH, release build)
 

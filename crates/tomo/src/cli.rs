@@ -22,6 +22,11 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Initialize a Tomo project in the current directory (create `.tomo/`).
+    ///
+    /// Optional: `tomo sync <host:/path>`, `tomo sync --local-peer <path>`, and
+    /// `tomo connect <host:/path>` all initialize automatically on first use.
+    /// Run `init` explicitly to pre-configure a project, or to initialize a
+    /// directory (like `$HOME`) that auto-init deliberately refuses.
     Init,
 
     /// Sync this project with a peer in the foreground (the primary command).

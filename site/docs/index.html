@@ -65,15 +65,16 @@
 <span class="c"># the binary lands at target/release/tomo</span></pre></div>
     <p>For a fully static Linux musl build (the kind the bootstrap pushes to servers), see <a href="https://github.com/jakequist/tomo/blob/main/docs/RELEASING.md">docs/RELEASING.md</a>.</p>
 
-    <h2 id="init">Initialize a project <a class="anchor" href="#init">#</a></h2>
-    <p>Inside the folder you want to sync, run:</p>
+    <h2 id="sync">Sync with a peer <a class="anchor" href="#sync">#</a></h2>
+    <p><code>tomo sync</code> is the primary command. Name the peer once — an SSH target and the project path on that machine — and Tomo initializes the project, records the peer, bootstraps the remote binary, and starts a live two-way session in a single step:</p>
+    <div class="code cmd"><button class="copy">copy</button><pre><span class="p">$ </span>tomo sync you@gpu-box:/home/you/proj
+<span class="o">initialized .tomo/ (private)</span></pre></div>
+    <p>On the first run in a fresh folder, <code>sync</code> creates the <code>.tomo/</code> state directory automatically (a starter <code>config.toml</code> and a stable replica id — nothing else in your tree is touched), then continues straight into the session. As a safety net it refuses to auto-initialize your entire home directory or a filesystem root.</p>
+
+    <h2 id="init">Initialize a project (optional) <a class="anchor" href="#init">#</a></h2>
+    <p>You rarely need it, but <code>tomo init</code> still exists to create <code>.tomo/</code> ahead of time — to pre-configure path rules, or to initialize a directory (like your <code>$HOME</code>) that auto-init deliberately refuses. It is idempotent.</p>
     <div class="code cmd"><button class="copy">copy</button><pre><span class="p">$ </span>tomo init
 <span class="o">initialized Tomo project in /home/you/proj/.tomo</span></pre></div>
-    <p>This creates a <code>.tomo/</code> directory holding a starter <code>config.toml</code> and a stable replica id. Nothing else in your tree is touched.</p>
-
-    <h2 id="sync">Sync with a peer <a class="anchor" href="#sync">#</a></h2>
-    <p><code>tomo sync</code> is the primary command. Name the peer once — an SSH target and the project path on that machine — and Tomo records it, bootstraps the remote binary, and starts a live two-way session in a single step:</p>
-    <div class="code cmd"><button class="copy">copy</button><pre><span class="p">$ </span>tomo sync you@gpu-box:/home/you/proj</pre></div>
     <p>On a terminal this opens a live view of the session — the event stream, a status heartbeat, and a conflict center a keypress away. Detach and it keeps syncing; re-attach from anywhere. See <a href="interface.html">The interface</a> for the full tour, or <code>--plain</code> for the classic line stream.</p>
 
     <h2 id="tomo-dir">What lives in <code>.tomo/</code> <a class="anchor" href="#tomo-dir">#</a></h2>

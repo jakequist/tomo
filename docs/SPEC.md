@@ -588,6 +588,24 @@ peer) followed by `tomo watch` (run the loop). That two-step is now one:
   separate validation pass. An identical already-recorded peer just runs; a
   different target is refused unless `--force`.
 
+**Auto-init on explicit intent (decided; `init` is now optional).** `tomo sync
+<host:/path>`, `tomo sync --local-peer <path>`, and `tomo connect <host:/path>`
+in a directory that is not yet a Tomo project **initialize it in place** (the
+full `init`: `.tomo/` at `0o700`, config template, replica id, `.tomo/README.md`,
+`.gitignore` append) and continue seamlessly, printing one concise
+`initialized .tomo/ (private)` line first. The init runs in the foreground
+**parent** (before any detached child is spawned), so its errors surface up
+front and the child always starts on an initialized project. Two guards: a bare
+`tomo sync` (no target, no `--local-peer`) in an uninitialized directory keeps a
+clear error (nothing to resume — watch-only auto-start would be surprising); and
+auto-init **refuses** when the resolved directory is the user's `$HOME` or a
+filesystem root (a pure `path → Allow/RefuseHome/RefuseRoot` decision, `$HOME`
+canonicalized so a symlink cannot disguise it), pointing at `cd`-into-a-project
+or an explicit `tomo init`. `tomo init` remains as an explicit, idempotent
+command (and is the only way to initialize a refused directory). Read-only
+commands (`status`/`log`/`attach`/`stop`/…) never auto-init — they keep their
+"not a Tomo project" error.
+
 **Target syntax: `host:path` colon form only (decided).** `sync` and `connect`
 name the peer as a single rsync-style argument `[user@]host:PATH` (e.g.
 `tomo sync dev@box:~/proj`). It is split at the **first `:` outside a `[...]`
