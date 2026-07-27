@@ -291,6 +291,26 @@ pub enum Command {
         check: bool,
     },
 
+    /// Add an ignore rule, or list the effective ignore rules.
+    ///
+    /// With a `<pattern>`, appends an `ignored` rule to `.tomo/config.toml`,
+    /// preserving every existing byte (comments and formatting are kept — the
+    /// block is appended, never parse-and-rewritten). A bare directory name
+    /// (`node_modules`, no glob metacharacters or `/`) expands to the two rules
+    /// the built-in defaults use — `<name>` and `<name>/**` — so both the
+    /// directory and its contents are ignored; a pattern with glob chars or a
+    /// slash is added verbatim as a single rule. Invalid globs are rejected and
+    /// `.tomo/**` (always ignored) writes nothing. With no `<pattern>`, lists the
+    /// effective ignore rules: the built-in defaults (marked `(default)`) then
+    /// the user's rules. `--json` on both. Requires an initialized project.
+    Ignore {
+        /// The path or glob to ignore. Omit to list the effective ignore rules.
+        pattern: Option<String>,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Inspect the history database.
     Db {
         /// The database action to run.
