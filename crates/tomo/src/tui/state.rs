@@ -47,6 +47,10 @@ pub const MIN_ROWS: u16 = 8;
 pub enum Key {
     /// A printable character (space included, as `Char(' ')`).
     Char(char),
+    /// Ctrl-C — a true interrupt, distinct from `Char('c')` and from `q`. In a
+    /// foreground session it stops the sync immediately (no confirm modal);
+    /// when attached it detaches. Handled before any overlay/modal capture.
+    CtrlC,
     /// Return / Enter.
     Enter,
     /// Escape.
@@ -1204,6 +1208,19 @@ fn ensure_version_diff_loaded(model: &mut Model) {
 }
 
 fn key_press(model: &mut Model, key: Key) {
+    // Ctrl-C is a true interrupt: it is handled BEFORE any overlay, modal,
+    // filter editor, or screen capture chain, so it works even with the help
+    // overlay or a confirmation modal open. On a foreground-started session it
+    // stops the sync immediately with no confirmation (the pre-TUI muscle
+    // memory — Ctrl-C killed the foreground sync); when attached it simply
+    // detaches (attach never stops the session).
+    if key == Key::CtrlC {
+        if model.foreground {
+            model.stopping = true;
+        }
+        model.quit = true;
+        return;
+    }
     // Overlays and modals capture input first.
     if model.help {
         if matches!(key, Key::Esc | Key::Char('?' | 'q')) {
@@ -2851,6 +2868,80 @@ mod tests {
         m = key(m, Key::Char('y'));
         assert!(m.quit && m.stopping);
         assert_eq!(m.modal, None);
+    }
+
+    #[test]
+    fn foreground_ctrl_c_stops_immediately_without_a_modal() {
+        // Ctrl-C in a foreground session is a true interrupt: stop now, no
+        // confirmation box (Jake's report — pre-TUI muscle memory).
+        let mut m = Model::default();
+        m.foreground = true;
+        m = key(m, Key::CtrlC);
+        assert!(m.quit && m.stopping, "foreground ctrl-c stops immediately");
+        assert_eq!(m.modal, None, "no confirm modal is opened");
+    }
+
+    #[test]
+    fn attached_ctrl_c_detaches_without_stopping() {
+        // Attached (not foreground): ctrl-c detaches, never stops the session.
+        let mut m = Model::default();
+        m.foreground = false;
+        m = key(m, Key::CtrlC);
+        assert!(m.quit && !m.stopping, "attached ctrl-c detaches only");
+    }
+
+    #[test]
+    fn foreground_ctrl_c_interrupts_through_overlays_and_modals() {
+        // The interrupt fires BEFORE the overlay/modal/filter/screen capture
+        // chain, so it stops immediately regardless of what is on top.
+        // Help overlay open.
+        let mut m = Model::default();
+        m.foreground = true;
+        m.help = true;
+        m = key(m, Key::CtrlC);
+        assert!(
+            m.quit && m.stopping,
+            "ctrl-c stops through the help overlay"
+        );
+
+        // Stop-confirm modal already open (a prior `q`).
+        let mut m = Model::default();
+        m.foreground = true;
+        m = key(m, Key::Char('q'));
+        assert_eq!(m.modal, Some(Modal::StopConfirm));
+        m = key(m, Key::CtrlC);
+        assert!(m.quit && m.stopping, "ctrl-c stops through the stop modal");
+
+        // Filter editor active.
+        let mut m = Model::default();
+        m.foreground = true;
+        m = key(m, Key::Char('/'));
+        assert!(m.filter_editing);
+        m = key(m, Key::CtrlC);
+        assert!(
+            m.quit && m.stopping,
+            "ctrl-c stops through the filter editor"
+        );
+
+        // Restore-confirm modal open on the history timeline.
+        let mut m = timeline_model();
+        m.foreground = true;
+        m = key(m, Key::Char('r'));
+        assert!(matches!(m.modal, Some(Modal::RestoreConfirm { .. })));
+        m = key(m, Key::CtrlC);
+        assert!(
+            m.quit && m.stopping,
+            "ctrl-c stops through the restore modal on the timeline screen"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_stops_from_the_conflict_center_screen() {
+        // A true interrupt fires from any screen, including the conflict center.
+        let mut m = one_conflict_center();
+        m.foreground = true;
+        m = key(m, Key::CtrlC);
+        assert!(m.quit && m.stopping);
     }
 
     #[test]

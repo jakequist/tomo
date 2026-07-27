@@ -371,6 +371,9 @@ fn render_status(f: &mut Frame, area: Rect, model: &Model, theme: Theme) {
         // A transient flash takes the hint slot so it is never missed.
         spans.push(Span::styled(flash.clone(), theme.accent()));
     } else {
+        // The one-line status hint is already at its 80-col budget once the
+        // peer/connection prefix is accounted for, so the "ctrl-c stop"
+        // affordance lives in the help overlay (foreground section) instead.
         spans.push(Span::styled(
             "c conflicts · h history · space pause · d detach · ? help",
             theme.dim(),
@@ -785,9 +788,16 @@ fn render_timeline_footer(f: &mut Frame, hints: Rect, echo: Rect, model: &Model,
 
 // ---- overlays -------------------------------------------------------------
 
-fn render_help(f: &mut Frame, area: Rect, _model: &Model, theme: Theme) {
+fn render_help(f: &mut Frame, area: Rect, model: &Model, theme: Theme) {
     let rect = centered(area, 62, 18);
     f.render_widget(Clear, rect);
+    // Foreground: `q` opens the stop confirm and Ctrl-C stops immediately.
+    // Attached: both keys just detach (Ctrl-C never stops the session).
+    let quit_line = if model.foreground {
+        "    ? help · q quit · ctrl-c stop (no confirm)"
+    } else {
+        "    ? help · q / ctrl-c detach"
+    };
     let lines = vec![
         Line::from(Span::styled(
             "tomo — help",
@@ -800,7 +810,7 @@ fn render_help(f: &mut Frame, area: Rect, _model: &Model, theme: Theme) {
         Line::from("    /        filter the stream by path"),
         Line::from("    PgUp/PgDn scroll back / forward"),
         Line::from("    End / G   jump to latest (re-follow)"),
-        Line::from("    ? help · q quit"),
+        Line::from(quit_line),
         Line::default(),
         Line::from("  conflict center"),
         Line::from("    j/k move · enter keep · t take · b both"),
@@ -1028,6 +1038,25 @@ mod tests {
         assert!(out.contains("connected"), "connection state: {out}");
         assert!(out.contains("last sync 2s ago"), "recency: {out}");
         assert!(out.contains("c conflicts"), "hints: {out}");
+    }
+
+    #[test]
+    fn foreground_help_overlay_mentions_ctrl_c_stop() {
+        // Foreground: the help overlay documents ctrl-c as an immediate stop.
+        let mut m = Model::default();
+        m.foreground = true;
+        m.help = true;
+        let out = draw(&m);
+        assert!(out.contains("ctrl-c stop"), "foreground help: {out}");
+        // Attached: ctrl-c detaches, so the help says "detach", not "stop".
+        let mut m = Model::default();
+        m.help = true;
+        let out = draw(&m);
+        assert!(
+            !out.contains("ctrl-c stop"),
+            "attached help omits ctrl-c stop: {out}"
+        );
+        assert!(out.contains("ctrl-c detach"), "attached help: {out}");
     }
 
     #[test]

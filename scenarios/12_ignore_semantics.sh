@@ -87,6 +87,13 @@ mkdir -p "$A/node_modules/left-pad"
 printf 'module.exports=function(){}\n' > "$A/node_modules/left-pad/index.js"
 printf '{"name":"demo"}\n'             > "$A/node_modules/.package-lock.json"
 
+# A web-framework dev cache (`.next`) created on A BEFORE the link. It is a
+# built-in default ignore in the same two-pattern shape as node_modules — a
+# dev-server scratch dir, machine-local and regenerable — so it too must never
+# cross the wire, appear on B, or gain a history version.
+mkdir -p "$A/.next/cache"
+printf 'chunk-bytes\n' > "$A/.next/cache/chunk.js"
+
 WATCH="$(start_sync "$A" --local-peer "$B")"
 wait_for 15 "A connected" status_connected "$A"
 wait_for 15 "B connected" status_connected "$B"
@@ -111,6 +118,13 @@ assert_absent "$B/node_modules" || fail "node_modules leaked onto B despite the 
 ( cd "$A" && "$TOMO_BIN" log node_modules/left-pad/index.js --json >/dev/null 2>&1 ) \
   && fail "history recorded a version for a default-ignored node_modules file"
 log "node_modules default-ignored: absent on B, no history"
+
+# .next (web-framework dev cache) is a built-in default ignore too: created
+# pre-link, so it must never have crossed (absent on B) with zero history.
+assert_absent "$B/.next" || fail ".next leaked onto B despite the built-in default ignore"
+( cd "$A" && "$TOMO_BIN" log .next/cache/chunk.js --json >/dev/null 2>&1 ) \
+  && fail "history recorded a version for a default-ignored .next file"
+log ".next default-ignored: absent on B, no history"
 
 hist_versions() { ( cd "$1" && "$TOMO_BIN" status --json 2>/dev/null ) | jq -r '.history.versions_recorded'; }
 FRAMES_BEFORE="$(net_frames "$A")"
@@ -178,6 +192,10 @@ reinclude_git() { # PRISTINE DIR
     # built-in dependency-tree default, in both send and receive directions.
     printf '\n[[rules]]\npattern = "node_modules"\nclass = "synced+versioned"\n'
     printf '\n[[rules]]\npattern = "node_modules/**"\nclass = "synced+versioned"\n'
+    # …and the same for the .next web-framework dev cache (another built-in
+    # default), so its pre-link tree flows to B and the trees converge.
+    printf '\n[[rules]]\npattern = ".next"\nclass = "synced+versioned"\n'
+    printf '\n[[rules]]\npattern = ".next/**"\nclass = "synced+versioned"\n'
   } > "$2/.tomo/config.toml"
 }
 reinclude_git "$PRISTINE_A" "$A"
@@ -215,6 +233,13 @@ wait_for 30 "node_modules re-included now syncs to B" \
   assert_file_content "$B/node_modules/left-pad/index.js" "module.exports=function(){}"
 wait_for 20 "node_modules file gains history on A" hist_count_ge "$A" "node_modules/left-pad/index.js" 1
 log "after flip: re-included node_modules syncs and is versioned"
+
+# The .next re-include (two rules, both sides) likewise takes effect: A's
+# startup scan ships the web-framework cache tree and B accepts it at ingress.
+wait_for 30 ".next re-included now syncs to B" \
+  assert_file_content "$B/.next/cache/chunk.js" "chunk-bytes"
+wait_for 20 ".next file gains history on A" hist_count_ge "$A" ".next/cache/chunk.js" 1
+log "after flip: re-included .next syncs and is versioned"
 
 # --- 6. final convergence ---
 wait_for 30 "converged and settled (final)" converged_and_settled "$A" "$B"

@@ -461,6 +461,19 @@ cover common editor/tool temp files and, critically, **git metadata**:
   the peer; where a team checks them in, git carries the shared copy and tomo
   staying out avoids fighting it with per-machine churn. Teams that want them
   synced re-include with the standard two-rule pair.
+- web-framework dev-server caches / machine-local build state (decided
+  2026-07-27): `**/.next`, `**/.nuxt`, `**/.svelte-kit`, `**/.astro`,
+  `**/.angular`, `**/.turbo`, `**/.parcel-cache`, `**/.expo`, `**/.vite`,
+  `**/.docusaurus`, and the generic `**/.cache` — each paired with a
+  `**/<dir>/**` for its contents. Each is a dev server's / CLI's regenerable
+  scratch dir: machine-local, disposable, often platform- or absolute-path-
+  specific, so syncing it across a Mac↔Linux pair is wasted bytes at best and
+  stale/broken state on the peer at worst. These are dev-server *state*, NOT
+  deploy artifacts — the build-output decision below stands. `.cache` is
+  dot-prefixed (low collision risk) and its bare `**/.cache` glob matches a lone
+  file named `.cache` as well as the directory, which is intended (a top-level
+  `.cache` file is virtually always tool scratch). Overridable like every
+  default.
 
 **Deliberately NOT default-ignored (decided).** Tempting categories left out on
 purpose. **Build-output dirs** (`target/`, `build/`, `dist/`): the product's
@@ -472,6 +485,12 @@ run the app, so a default ignore would silently break deploys. **Eclipse's
 `.settings/`/`.project`/`.classpath`**: names too generic and conventionally
 committed, unlike the unambiguous dot-dirs above. **`*.sublime-project`**: the
 shareable half of Sublime's pair — only the per-user workspace file is ignored.
+**`.output` (Nuxt/Nitro)**: a *deploy* artifact, not dev-server scratch —
+getting a built `.output` back to the laptop is exactly the artifact flow-back
+use case, so it stays synced (unlike Nuxt's `.nuxt` dev-state dir, which *is*
+ignored). **`public`**: build output in Gatsby but the *source* static-assets
+dir in most other frameworks (Next.js, Vite, CRA, …); default-ignoring it would
+silently drop hand-authored assets for the common case, so it stays synced.
 
 **Ignore classes are enforced on receive as well as send (decided).** Class and
 direction gate a change at *both* sync boundaries, not only when shipping. An

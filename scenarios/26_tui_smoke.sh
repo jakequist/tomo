@@ -114,4 +114,32 @@ wait_for 10 "q/y stop released the session" \
   bash -c "! test -S '$C/.tomo/state/ctl.sock'"
 log "foreground q → confirm → stop shut the session down cleanly"
 
+# Fresh foreground start, stopped from inside the TUI with Ctrl-C. In raw mode
+# the TUI reads Ctrl-C as a KEY (the byte \x03), and — unlike `q` — it stops the
+# session IMMEDIATELY with no confirm box (Jake's report; the pre-TUI muscle
+# memory that Ctrl-C killed the foreground sync). Assert the session stopped and
+# that the stop-confirm modal was NEVER drawn.
+#
+# The \x03 must arrive AFTER the TUI has switched the pty to raw mode — fed while
+# the pty is still in cooked mode, the line discipline would turn it into SIGINT
+# (INTR) instead of a key. So we POLL the growing typescript for the
+# alternate-screen-enter sequence (emitted right after raw mode is enabled) and
+# only then send Ctrl-C. This is readiness polling, not a fixed sleep; if the
+# marker is never observed the loop still falls through well after raw mode is on.
+COUT="$WORK/fgctrlc.typescript"
+rc=0
+(
+  for _ in $(seq 1 150); do
+    grep -qaF $'\x1b[?1049h' "$COUT" 2>/dev/null && break
+    sleep 0.1
+  done
+  printf '\003'
+) | script -qec "cd '$C' && '$TOMO_BIN' sync --local-peer '$D'" "$COUT" >/dev/null 2>&1 || rc=$?
+[[ "$rc" -eq 0 ]] || fail "foreground tty sync did not exit cleanly on ctrl-c (exit $rc)"
+grep -qa "stopped session" "$COUT" || fail "ctrl-c stop did not print 'stopped session'"
+grep -qaF "stop syncing?" "$COUT" && fail "ctrl-c wrongly opened the stop-confirm modal"
+wait_for 10 "ctrl-c stop released the session" \
+  bash -c "! test -S '$C/.tomo/state/ctl.sock'"
+log "foreground ctrl-c stopped the session immediately (no confirm)"
+
 pass

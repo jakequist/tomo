@@ -314,8 +314,10 @@ fn spawn_ticker(tx: Sender<Msg>) {
     });
 }
 
-/// Map a crossterm event to a reducer [`Key`], or `None` to ignore it. Ctrl-C is
-/// folded to `q` (quit).
+/// Map a crossterm event to a reducer [`Key`], or `None` to ignore it. Ctrl-C
+/// maps to its own [`Key::CtrlC`] interrupt (the reducer stops a foreground
+/// session immediately, or detaches an attached one) — it is deliberately NOT
+/// folded to `q`, so it bypasses the stop-confirm modal.
 fn map_event(ct: &CtEvent) -> Option<Key> {
     let CtEvent::Key(k) = ct else { return None };
     // Only key-press events (Windows also emits Release/Repeat).
@@ -323,7 +325,7 @@ fn map_event(ct: &CtEvent) -> Option<Key> {
         return None;
     }
     if k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c')) {
-        return Some(Key::Char('q'));
+        return Some(Key::CtrlC);
     }
     Some(match k.code {
         KeyCode::Char(c) => Key::Char(c),
@@ -406,14 +408,19 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_c_maps_to_quit() {
+    fn ctrl_c_maps_to_its_own_interrupt_key() {
+        // Ctrl-C is NOT folded to `q` — it maps to the dedicated interrupt so
+        // the reducer can stop a foreground session immediately, bypassing the
+        // stop-confirm modal that `q` opens.
         let ev = CtEvent::Key(KeyEvent {
             code: KeyCode::Char('c'),
             modifiers: KeyModifiers::CONTROL,
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
         });
-        assert_eq!(map_event(&ev), Some(Key::Char('q')));
+        assert_eq!(map_event(&ev), Some(Key::CtrlC));
+        // A plain `c` (no modifier) stays an ordinary character key.
+        assert_eq!(map_event(&press(KeyCode::Char('c'))), Some(Key::Char('c')));
     }
 
     #[test]

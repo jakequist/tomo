@@ -50,8 +50,10 @@
 //! `.git/**` rule re-includes a git tree). They exist to stop editor churn —
 //! swap files, backups, emacs lockfiles, vim's `4913` write-probe — git's own
 //! `.git` metadata, large regenerable dependency/environment/cache trees
-//! (`node_modules`, Python virtualenvs and tool caches, `.terraform`), and
-//! IDE/editor project dirs (`.idea/`, `.vscode/`, `.vs/`, `.fleet/`, `.zed/`)
+//! (`node_modules`, Python virtualenvs and tool caches, `.terraform`),
+//! IDE/editor project dirs (`.idea/`, `.vscode/`, `.vs/`, `.fleet/`, `.zed/`),
+//! and web-framework dev-server caches / machine-local build state (`.next`,
+//! `.nuxt`, `.svelte-kit`, `.cache`, …)
 //! from crossing the wire or polluting history by default. Build-output dirs
 //! (`target/`, `build/`, `dist/`) and `.env` are deliberately *not* in the set —
 //! see the comment block by [`DEFAULT_IGNORE_PATTERNS`] for the reasoning. Set
@@ -76,9 +78,12 @@ const CONFIG_FILE: &str = "config.toml";
 /// Built-in glob patterns ignored by default: editor/tool temp files,
 /// OS-metadata turds, database sidecars, version-control metadata, large
 /// regenerable dependency/environment/cache trees (`node_modules`, virtualenvs,
-/// Python tool caches, `.terraform`), and IDE/editor project dirs (`.idea`,
+/// Python tool caches, `.terraform`), IDE/editor project dirs (`.idea`,
 /// `.vscode`, `.vs`, `.fleet`, `.zed`, plus Sublime's per-user
-/// `*.sublime-workspace`).
+/// `*.sublime-workspace`), and web-framework dev-server caches / machine-local
+/// build state (`.next`, `.nuxt`, `.svelte-kit`, `.astro`, `.angular`,
+/// `.turbo`, `.parcel-cache`, `.expo`, `.vite`, `.docusaurus`, and the generic
+/// `.cache`).
 ///
 /// Applied **before** any user rule (so a user rule for the same pattern wins —
 /// last match wins), and only when `[sync] default_ignores` is `true` (the
@@ -185,6 +190,46 @@ pub const DEFAULT_IGNORE_PATTERNS: &[&str] = &[
     // Sublime Text's per-user workspace file — Sublime's own docs say not to
     // share it (unlike `*.sublime-project`, which is shareable and stays synced).
     "**/*.sublime-workspace",
+    // Web-framework dev-server caches and machine-local build state. Each is a
+    // directory a JS/TS framework's dev server or CLI regenerates on demand —
+    // machine-local, disposable, and frequently platform- or absolute-path-
+    // specific, so syncing it across a Mac↔Linux pair is wasted bytes at best
+    // and stale/broken state on the peer at worst. These are dev-server + local
+    // *state*, NOT deploy artifacts: the standing build-output decision
+    // (`target/`, `build/`, `dist/` stay synced for artifact flow-back) is
+    // unchanged, and Nuxt/Nitro's `.output` and Gatsby's `public` are
+    // deliberately left OUT (see the not-ignored block below). Each follows the
+    // two-pattern `.git` convention (the bare `**/<dir>` prunes the walk, the
+    // `**/<dir>/**` covers its contents); all overridable like every default.
+    "**/.next",            // Next.js build/dev cache
+    "**/.next/**",         // …and everything under it
+    "**/.nuxt",            // Nuxt dev/build state (NOT its `.output` deploy dir)
+    "**/.nuxt/**",         // …and everything under it
+    "**/.svelte-kit",      // SvelteKit generated dev/build state
+    "**/.svelte-kit/**",   // …and everything under it
+    "**/.astro",           // Astro generated types/cache
+    "**/.astro/**",        // …and everything under it
+    "**/.angular",         // Angular CLI cache (`.angular/cache`)
+    "**/.angular/**",      // …and everything under it
+    "**/.turbo",           // Turborepo task cache
+    "**/.turbo/**",        // …and everything under it
+    "**/.parcel-cache",    // Parcel v2 cache
+    "**/.parcel-cache/**", // …and everything under it
+    "**/.expo",            // Expo / React Native local state
+    "**/.expo/**",         // …and everything under it
+    "**/.vite",            // Vite cache when configured at the project root
+    "**/.vite/**",         // …and everything under it
+    "**/.docusaurus",      // Docusaurus build cache
+    "**/.docusaurus/**",   // …and everything under it
+    // Generic tool cache dir. `.cache` is Gatsby's build cache, Parcel v1's
+    // cache, and the scratch dir for a dozen other tools — dot-prefixed so the
+    // collision risk with wanted content is low, and (like every default)
+    // overridable with a one-line rule. Nothing Tomo itself stores lives here
+    // (all Tomo state is under `.tomo/`), so ignoring it is safe. The bare
+    // `**/.cache` matches a FILE named `.cache` as well as the directory — that
+    // is intended: a lone `.cache` file is virtually always tool scratch too.
+    "**/.cache",    // generic build/tool cache dir (Gatsby, Parcel v1, …)
+    "**/.cache/**", // …and everything under it
 ];
 
 // Deliberately NOT default-ignored (lead decision — recorded here and mirrored
@@ -197,6 +242,13 @@ pub const DEFAULT_IGNORE_PATTERNS: &[&str] = &[
 //     does not want them opts out with a single one-line `ignored` rule.
 //   * `.env` — frequently the very file you need present on the remote for the
 //     app to run; ignoring it by default would silently break deploys.
+//   * `.output` (Nuxt/Nitro) — a DEPLOY artifact, not dev-server scratch. The
+//     flagship artifact flow-back use case is exactly getting a built `.output`
+//     back to the laptop, so it stays synced like `target/`/`build/`/`dist/`
+//     (unlike Nuxt's `.nuxt` dev-state dir, which IS ignored above).
+//   * `public` — build output in Gatsby but the SOURCE static-assets dir in most
+//     other frameworks (Next.js, Vite, CRA, …). Far too dangerous to default-
+//     ignore: it would silently drop hand-authored assets for the common case.
 //   * Eclipse's `.settings/`, `.project`, `.classpath` — the names are generic
 //     enough to collide with non-Eclipse files, and Eclipse teams conventionally
 //     commit them; unlike `.idea`/`.vscode` (ignored above, 2026-07-21 lead
@@ -1159,6 +1211,76 @@ mod tests {
     }
 
     #[test]
+    fn default_ignores_classify_web_framework_caches() {
+        let cfg = Config::default();
+        // Every web-framework dev cache / local-state dir: the bare directory
+        // AND its contents, at the project root AND nested.
+        for p in [
+            ".next",
+            ".next/cache/x",
+            "web/.next",
+            "web/.next/server/pages.js",
+            ".nuxt",
+            ".nuxt/dist/x",
+            "app/.nuxt/views.json",
+            ".svelte-kit",
+            ".svelte-kit/generated/root.js",
+            "site/.svelte-kit/x",
+            ".astro",
+            ".astro/types.d.ts",
+            "app/.astro/x",
+            ".angular",
+            ".angular/cache/16.0/x",
+            "web/.angular/x",
+            ".turbo",
+            ".turbo/turbo-build.log",
+            "pkgs/api/.turbo/x",
+            ".parcel-cache",
+            ".parcel-cache/abc",
+            "app/.parcel-cache/x",
+            ".expo",
+            ".expo/settings.json",
+            "mobile/.expo/x",
+            ".vite",
+            ".vite/deps/x",
+            "web/.vite/x",
+            ".docusaurus",
+            ".docusaurus/x",
+            "docs/.docusaurus/x",
+            // Generic `.cache` dir AND a lone FILE named `.cache` (both intended
+            // — the bare `**/.cache` matches a file too).
+            ".cache",
+            ".cache/some/blob",
+            "pkg/.cache/x",
+            "src/.cache", // a FILE named `.cache` in a subdir
+        ] {
+            assert_eq!(
+                cfg.classify(p).class,
+                PathClass::Ignored,
+                "expected {p} to be ignored by the built-in web-framework cache rules"
+            );
+        }
+        // Near-misses: a component that only prefixes/superstrings a default
+        // token stays ordinary content (whole-component match, never substring).
+        for p in [
+            ".nextjs/config.js",     // `.nextjs` != `.next`
+            "caches/index.html",     // `caches` != `.cache`
+            "my.cache/x",            // `my.cache` != `.cache`
+            "src/nuxt.config.ts",    // a config FILE, not the `.nuxt` dir
+            ".vitepress/config.mts", // `.vitepress` != `.vite`
+            "vite.config.ts",        // a config FILE, not the `.vite` dir
+            "public/index.html",     // deliberately NOT ignored (source dir)
+            ".output/server/x",      // deliberately NOT ignored (deploy artifact)
+        ] {
+            assert_eq!(
+                cfg.classify(p).class,
+                PathClass::SyncedVersioned,
+                "expected near-miss / not-ignored {p} to stay synced"
+            );
+        }
+    }
+
+    #[test]
     fn user_rule_can_reinclude_node_modules_tree() {
         // Re-including a default-ignored TREE takes two rules (git-style, last
         // match wins): one to un-ignore the directory so a scan descends into
@@ -1297,6 +1419,19 @@ mod tests {
         );
         assert_eq!(
             cfg.classify("proj.sublime-workspace").class,
+            PathClass::SyncedVersioned
+        );
+        // …and so are the web-framework dev caches and the generic `.cache`.
+        assert_eq!(
+            cfg.classify(".next/cache/x").class,
+            PathClass::SyncedVersioned
+        );
+        assert_eq!(
+            cfg.classify(".svelte-kit/generated/root.js").class,
+            PathClass::SyncedVersioned
+        );
+        assert_eq!(
+            cfg.classify(".cache/blob").class,
             PathClass::SyncedVersioned
         );
     }
