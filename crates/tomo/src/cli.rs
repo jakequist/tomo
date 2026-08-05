@@ -84,6 +84,8 @@ pub enum Command {
     /// versioned event records (identical to `tomo events --json`); `--plain`
     /// (and the current default) renders human lines. Ctrl-C detaches and never
     /// touches the session. Errors clearly when no session is running.
+    /// Shorthand: `tomo a`.
+    #[command(visible_alias = "a")]
     Attach {
         /// Render human lines (the current default; explicit for forward
         /// compatibility once a TUI becomes the default surface).
@@ -183,6 +185,9 @@ pub enum Command {
     },
 
     /// Show sync status for this project.
+    ///
+    /// Shorthand: `tomo s`.
+    #[command(visible_alias = "s")]
     Status {
         /// Emit the machine-readable status JSON.
         #[arg(long)]
@@ -574,6 +579,21 @@ mod tests {
     }
 
     /// `attach` defaults to neither flag; `--plain` and `--json` conflict.
+    /// The single-letter shorthands parse to their full commands.
+    #[test]
+    fn shorthand_aliases_parse() {
+        assert!(matches!(
+            Cli::try_parse_from(["tomo", "a"]).unwrap().command,
+            Command::Attach { .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["tomo", "s"]).unwrap().command,
+            Command::Status { .. }
+        ));
+        // `s` is an exact alias, never a prefix match — sync/stop stay full words.
+        assert!(Cli::try_parse_from(["tomo", "sy"]).is_err());
+    }
+
     #[test]
     fn attach_flags_and_conflict() {
         match Cli::try_parse_from(["tomo", "attach"]).unwrap().command {
