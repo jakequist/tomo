@@ -335,9 +335,16 @@ fn render_status(f: &mut Frame, area: Rect, model: &Model, theme: Theme) {
             format!("{} connected", theme.g("✓", "OK")),
             theme.fg(Color::Green),
         ));
-    } else {
+    } else if model.conn_known {
         spans.push(Span::styled(
             format!("{} reconnecting…", theme.g("○", "o")),
+            theme.fg(Color::Yellow),
+        ));
+    } else {
+        // No connection record yet (a just-opened attach, before the server's
+        // on-subscribe replay lands): neutral, not the alarming "reconnecting…".
+        spans.push(Span::styled(
+            format!("{} connecting…", theme.g("○", "o")),
             theme.fg(Color::Yellow),
         ));
     }
@@ -424,8 +431,10 @@ fn outer_block<'a>(model: &Model, theme: Theme) -> Block<'a> {
         "PAUSED"
     } else if model.connected {
         "connected"
-    } else {
+    } else if model.conn_known {
         "reconnecting"
+    } else {
+        "connecting"
     };
     let badge = if model.unresolved > 0 {
         format!(" ── {} {}", theme.g("⚠", "!"), model.unresolved)
@@ -969,6 +978,37 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn pre_first_event_frame_is_neutral_not_reconnecting() {
+        // A just-opened attach, before any connection record has arrived: the
+        // default model must NOT render the alarming "reconnecting…" — it renders
+        // a neutral "connecting…" until the server's on-subscribe replay lands.
+        let m = Model::default();
+        assert!(!m.conn_known, "default model has no connection state yet");
+        let out = draw(&m);
+        assert!(
+            !out.contains("reconnecting"),
+            "pre-first-event frame must not show reconnecting: {out}"
+        );
+        assert!(
+            out.contains("connecting"),
+            "neutral connecting state: {out}"
+        );
+    }
+
+    #[test]
+    fn a_known_disconnect_shows_reconnecting() {
+        // Once a `disconnected` record has been seen, "reconnecting…" is correct.
+        let mut m = Model::default();
+        m = super::super::state::update(m, Msg::Event(Event::Disconnected));
+        assert!(m.conn_known && !m.connected);
+        let out = draw(&m);
+        assert!(
+            out.contains("reconnecting"),
+            "a known disconnect shows reconnecting: {out}"
+        );
     }
 
     #[test]

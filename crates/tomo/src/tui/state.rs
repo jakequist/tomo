@@ -684,6 +684,12 @@ pub struct Model {
     pub peer_addr: Option<String>,
     /// Whether the peer session is up.
     pub connected: bool,
+    /// Whether we have yet received *any* connection-state record (`connected`
+    /// or `disconnected`). Until then the status line renders a neutral
+    /// "connecting…" rather than the alarming "reconnecting…", so the brief
+    /// pre-first-event frame after an attach is truthful (the server replays the
+    /// current connection state on subscribe, so this resolves almost at once).
+    pub conn_known: bool,
     /// Whether the session is paused (docs/SPEC.md §13). Tracked from the
     /// `paused`/`resumed` events and every heartbeat, so multiple attached
     /// clients stay consistent. `space` toggles it.
@@ -772,6 +778,7 @@ impl Default for Model {
             peer_name: None,
             peer_addr: None,
             connected: false,
+            conn_known: false,
             paused: false,
             unresolved: 0,
             last_sync_wall_ms: None,
@@ -999,6 +1006,7 @@ fn ingest_event(model: &mut Model, event: Event) {
             peer_addr,
         } => {
             model.connected = true;
+            model.conn_known = true;
             if peer_name.is_some() {
                 model.peer_name.clone_from(peer_name);
             }
@@ -1009,6 +1017,7 @@ fn ingest_event(model: &mut Model, event: Event) {
         }
         Event::Disconnected => {
             model.connected = false;
+            model.conn_known = true;
             push_line(model, event);
         }
         Event::Transfer { path, done, total } => {
