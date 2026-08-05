@@ -57,7 +57,8 @@ the whole point.
 Sessions run detached (`tomo sync -d`), pause without stopping
 (`tomo pause`), stream machine-readable events (`tomo events --json`), and
 self-update (`tomo update`). Every session serves a local control socket
-that the TUI, scripts, and any resident coding agent can drive.
+that the TUI, scripts, and any resident coding agent can drive. Hit a bug?
+`tomo bug -m "…"` files it straight to the issue tracker.
 
 ## Shamelessly AI native
 
