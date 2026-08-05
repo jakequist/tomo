@@ -3473,6 +3473,14 @@ impl Session {
         }
         self.clean_assembly_chunks(&asm);
         self.prune_chunk_staging();
+        // Every byte has arrived and the whole file verified — retire each
+        // attached client's pinned progress row NOW, before the apply, because
+        // the apply can legitimately end without an `applied`/`synced` (a
+        // conflict loser, a case-collision refusal, a content-unavailable
+        // rescan) and the last per-chunk `transfer` pulse always stopped at
+        // < total. Without this the row would hang at ~99% forever (H-A).
+        self.reporter
+            .transfer_complete(path.as_str(), asm.total_size);
         // Install any staged-but-uninstalled apply for this path first, so the
         // guards below (case-collision, unobserved-local reconcile) and the apply
         // itself read the true on-disk state, not stale pre-install bytes (Phase 2).
@@ -4152,6 +4160,54 @@ mod tests {
         // Chunk staging is pruned once no assembly needs it.
         let staged = std::fs::read_dir(s.layout.chunks()).map_or(0, std::iter::Iterator::count);
         assert_eq!(staged, 0, "no chunk debris left in staging");
+    }
+
+    #[test]
+    fn completed_assembly_emits_terminal_transfer_done_equals_total() {
+        // H-A regression: `complete_assembly` must publish a terminal `transfer`
+        // record with done==total so an attached TUI retires the pinned row even
+        // when the completion never reaches a `synced` (a conflict loser, a
+        // refusal). Assert the record exists on the event stream, keyed to the
+        // path, with done==total==the file size.
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session_for_test(dir.path());
+        let broadcaster = crate::ctl::broadcast::Broadcaster::new();
+        let sub = broadcaster.subscribe();
+        s.reporter
+            .attach_events(crate::ctl::EventSink::new(std::sync::Arc::clone(
+                &broadcaster,
+            )));
+
+        let f = fake_file("photos/img.bin", &[7, 8, 9], 1);
+        let total = f.content.len() as u64;
+        start_assembly(&mut s, &f);
+        for (hash, bytes) in &f.chunks {
+            s.on_chunk_data(*hash, bytes).unwrap();
+        }
+        s.flush_installs().unwrap();
+
+        // Close the fan-out so the blocking drain below sees end-of-stream once
+        // the buffered lines are consumed (the reporter still holds a broadcaster
+        // Arc, so only clearing the subscriber releases the sender).
+        broadcaster.close_all();
+        // Drain the subscription; find the terminal transfer for this path.
+        let mut saw_terminal = false;
+        while let Some(line) = sub.recv() {
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if v["event"] == "transfer" && v["path"] == "photos/img.bin" {
+                let done = v["done"].as_u64().unwrap();
+                let tot = v["total"].as_u64().unwrap();
+                if done >= tot {
+                    assert_eq!(done, total, "terminal done is the full size");
+                    assert_eq!(tot, total, "terminal total is the full size");
+                    saw_terminal = true;
+                }
+            }
+        }
+        assert!(
+            saw_terminal,
+            "a completed assembly must emit a terminal transfer done==total"
+        );
     }
 
     #[test]
