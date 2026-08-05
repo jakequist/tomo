@@ -488,6 +488,29 @@ impl Reporter {
         }
     }
 
+    /// Emit a **terminal** `transfer` record (`done == total`) for a completed
+    /// inbound assembly: every byte has arrived, so every attached client retires
+    /// its pinned progress row — even when the reassembled content is then NOT
+    /// applied to disk (a conflict loser, a case-collision refusal, a
+    /// content-unavailable rescan) and so no `synced` line ever follows.
+    ///
+    /// Truthful: it reports bytes *transferred*, and at assembly completion the
+    /// whole file has been received and verified. Event-stream only — no tty
+    /// redraw (the human progress line is erased by the `applied`/`conflict`/note
+    /// line the completion path prints next, via [`Reporter::clear_progress`]).
+    ///
+    /// The per-chunk [`Reporter::progress`] pulses always stop at `< total`
+    /// (completion short-circuits the last emit), so without this record a
+    /// non-applied completion would strand a row at ~99% until an unrelated
+    /// same-path event happened to clear it.
+    pub fn transfer_complete(&self, path: &str, total: u64) {
+        self.events.emit(&Event::Transfer {
+            path: path.to_owned(),
+            done: total,
+            total,
+        });
+    }
+
     /// Erase the transient progress line if one is shown. Called before every
     /// normal line so output is never interleaved with a half-drawn progress bar.
     pub fn clear_progress(&self) {

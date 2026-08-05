@@ -684,6 +684,12 @@ pub struct Model {
     pub peer_addr: Option<String>,
     /// Whether the peer session is up.
     pub connected: bool,
+    /// Whether we have yet received *any* connection-state record (`connected`
+    /// or `disconnected`). Until then the status line renders a neutral
+    /// "connecting…" rather than the alarming "reconnecting…", so the brief
+    /// pre-first-event frame after an attach is truthful (the server replays the
+    /// current connection state on subscribe, so this resolves almost at once).
+    pub conn_known: bool,
     /// Whether the session is paused (docs/SPEC.md §13). Tracked from the
     /// `paused`/`resumed` events and every heartbeat, so multiple attached
     /// clients stay consistent. `space` toggles it.
@@ -772,6 +778,7 @@ impl Default for Model {
             peer_name: None,
             peer_addr: None,
             connected: false,
+            conn_known: false,
             paused: false,
             unresolved: 0,
             last_sync_wall_ms: None,
@@ -999,6 +1006,7 @@ fn ingest_event(model: &mut Model, event: Event) {
             peer_addr,
         } => {
             model.connected = true;
+            model.conn_known = true;
             if peer_name.is_some() {
                 model.peer_name.clone_from(peer_name);
             }
@@ -1009,6 +1017,12 @@ fn ingest_event(model: &mut Model, event: Event) {
         }
         Event::Disconnected => {
             model.connected = false;
+            model.conn_known = true;
+            // Going offline abandons every in-flight assembly on the session
+            // side (it re-reconciles from scratch on reconnect), so no further
+            // progress or terminal `transfer` record will arrive for the rows
+            // pinned now. Retire them defensively rather than strand them.
+            model.transfers.clear();
             push_line(model, event);
         }
         Event::Transfer { path, done, total } => {
@@ -1981,6 +1995,82 @@ mod tests {
         m = ev(m, synced("big.bin"));
         assert!(m.transfers.is_empty());
         assert_eq!(m.filtered_events().len(), 1);
+    }
+
+    #[test]
+    fn sent_clears_pending_transfer() {
+        // An outbound `sent` for the same path retires its pinned row too — the
+        // terminal record the session emits for a completed inbound assembly is
+        // a `transfer` done==total, but `sent` covers the case where a local
+        // re-ship for the path lands first.
+        let mut m = Model::default();
+        m = ev(
+            m,
+            Event::Transfer {
+                path: "big.bin".to_owned(),
+                done: 50,
+                total: 100,
+            },
+        );
+        m = ev(
+            m,
+            Event::Sent {
+                path: "big.bin".to_owned(),
+                size: 1,
+            },
+        );
+        assert!(m.transfers.is_empty());
+    }
+
+    #[test]
+    fn terminal_transfer_retires_row_below_final_pulse() {
+        // Regression (H-A): a completed assembly whose content is NOT applied
+        // (conflict loser) emits no `synced`; the last per-chunk pulse stopped
+        // at < total. The session's terminal `transfer` done==total must retire
+        // the row on its own, with no `synced`/`sent` for the path.
+        let mut m = Model::default();
+        m = ev(
+            m,
+            Event::Transfer {
+                path: "img.bin".to_owned(),
+                done: 2_083_640,
+                total: 2_097_152,
+            },
+        );
+        assert_eq!(m.transfers.len(), 1);
+        m = ev(
+            m,
+            Event::Transfer {
+                path: "img.bin".to_owned(),
+                done: 2_097_152,
+                total: 2_097_152,
+            },
+        );
+        assert!(
+            m.transfers.is_empty(),
+            "terminal transfer must retire the row"
+        );
+        assert!(m.events.is_empty(), "transfers are never stream lines");
+    }
+
+    #[test]
+    fn disconnect_clears_all_pending_transfers() {
+        // Going offline abandons in-flight assemblies session-side; no terminal
+        // record will follow, so the reducer retires every pinned row defensively.
+        let mut m = Model::default();
+        for p in ["a.bin", "b.bin"] {
+            m = ev(
+                m,
+                Event::Transfer {
+                    path: p.to_owned(),
+                    done: 40,
+                    total: 100,
+                },
+            );
+        }
+        assert_eq!(m.transfers.len(), 2);
+        m = ev(m, Event::Disconnected);
+        assert!(m.transfers.is_empty());
     }
 
     // ---- heartbeat: badge + last-sync formatting --------------------------
