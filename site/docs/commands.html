@@ -65,6 +65,7 @@
       <a href="#events">events</a> ·
       <a href="#db">db</a> ·
       <a href="#update">update</a> ·
+      <a href="#bug">bug</a> ·
       <a href="#completions">completions</a> ·
       <a href="#dev">dev</a>
     </div>
@@ -326,6 +327,24 @@
 <span class="p">$ </span>tomo update
 <span class="ok">updated tomo 0.1.6 -> 0.2.0</span></pre></div>
       <p>Running sessions keep the old version until restarted; the remote peer auto-updates at the next connect (the bootstrap re-pushes on any version skew). The download base defaults to the GitHub latest-release URL and is overridable via <code>TOMO_UPDATE_BASE</code> (the test hook). If the binary lives somewhere you can't write, <code>update</code> says so and points you back at the installer.</p>
+    </div>
+
+    <!-- bug -->
+    <div class="cmd-ref" id="bug">
+      <h3>tomo bug <a class="anchor" href="#bug">#</a></h3>
+      <p>File a bug report against Tomo's issue tracker (<code>github.com/jakequist/tomo</code>). With no arguments it opens the blank new-issue page in your browser. With a <code>-m</code> message (title optional — derived from the message's first line when you omit <code>-t</code>) it files the report: through the <code>gh</code> CLI when one is installed and authenticated (printing the issue URL it returns), otherwise by opening a prefilled <code>issues/new</code> URL. A <code>-t</code> title alone prefills a title-only URL.</p>
+      <p>Only the tool version and target platform are attached — a small <code>tomo &lt;version&gt; · &lt;triple&gt;</code> footer — never logs, paths, or environment. When you're reporting a sync problem, pasting the output of <code>tomo logs -n 50</code> into the issue body helps a lot. On a headless server with no browser (or with <code>--print</code>), the URL is printed on stdout with a one-line prompt — copy it anywhere to file the issue. Works anywhere; no initialized project required.</p>
+      <div class="synopsis">tomo bug [-t &lt;title&gt;] [-m &lt;message&gt;] [--print]</div>
+      <dl class="flags">
+        <dt>-t, --title &lt;TITLE&gt;</dt><dd>The issue title. Derived from the message's first line (truncated to 72 chars) when omitted.</dd>
+        <dt>-m, --message &lt;MESSAGE&gt;</dt><dd>The issue body. Its presence is what triggers filing, rather than just opening the blank page.</dd>
+        <dt>--print</dt><dd>Print the URL instead of opening a browser (the script-friendly fallback; handy on headless servers).</dd>
+      </dl>
+      <div class="code cmd"><button class="copy">copy</button><pre><span class="p">$ </span>tomo bug -t "sync stalls on large files" -m "repro: 2 GB file, both sides idle after 40%"
+<span class="o">https://github.com/jakequist/tomo/issues/128</span>
+<span class="p">$ </span>tomo bug --print                     <span class="c"># headless: print the new-issue URL</span>
+<span class="o">open this to file the issue:</span>
+<span class="o">https://github.com/jakequist/tomo/issues/new</span></pre></div>
     </div>
 
     <!-- completions -->

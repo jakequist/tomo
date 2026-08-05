@@ -15,6 +15,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod apply;
 mod applyguard;
 mod attach;
+mod bug_cmd;
 mod buildinfo;
 mod chunkxfer;
 mod cli;
@@ -205,6 +206,16 @@ fn dispatch(command: Command) -> Result<(), CliError> {
         Command::Ignore { pattern, json } => ignore_cmd::run(&layout_here()?, pattern, json),
         Command::Events { json } => events_cmd::run(&layout_here()?, json),
         Command::Update { check } => update::run(check),
+        // `bug` deliberately takes no `Layout`: a bug report must never require
+        // an initialized project (no auto-init, no `.tomo/` access).
+        Command::Bug {
+            title,
+            message,
+            print,
+        } => {
+            bug_cmd::run(title, message, print);
+            Ok(())
+        }
         Command::Db { action } => match action {
             DbCommand::Check { json } => history_cmd::run_db_check(&layout_here()?, json),
         },

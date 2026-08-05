@@ -166,6 +166,11 @@ toggles it in the TUI); `tomo logs [-f] [-n N]` tails `.tomo/logs/session.log`.
 installer, comparing the release asset's published SHA-256 against the running
 binary's and atomically replacing it in place when they differ (`--check` only
 reports; `TOMO_UPDATE_BASE` is the documented test hook; docs/SPEC.md §9).
+`tomo bug [-t <title>] [-m <message>] [--print]` files an issue against Tomo's
+own tracker (hardcoded `jakequist/tomo`): no args opens the blank new-issue
+page; a `-m` message creates it via an authenticated `gh` CLI or a prefilled
+`issues/new` URL otherwise; the body carries only a `tomo <version> · <triple>`
+footer (nothing private); needs no project (docs/SPEC.md §9).
 Machine-readable `--json`
 output on status/log/conflicts/events/attach from day one — the scenarios depend
 on it for assertions. Only one sync/serve session runs per project at a time (a

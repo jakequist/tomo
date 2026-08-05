@@ -587,9 +587,30 @@ the heads that remain and notes the gap once — non-fatal, never wedging reconc
 
 `init`, `sync`, `connect`, `status`, `log <path>`, `restore <path>
 [--version]`, `conflicts [list|show|resolve]`, `ignore [<pattern>]`,
-`update [--check]`. All informational commands support
+`update [--check]`, `bug [-t <title>] [-m <message>] [--print]`. All
+informational commands support
 `--json` from day one (scenario assertions depend on it). Human output is
 concise; conflict notifications are visible but never block.
+
+**`bug [-t <title>] [-m <message>] [--print]` (decided 2026-08-05).** Files an
+issue against Tomo's own tracker (a hardcoded `jakequist/tomo` slug — this is
+Tomo's self-reporter). With no arguments it opens the blank
+`github.com/jakequist/tomo/issues/new` page. With a `-m` message (title
+optional; derived from the message's first line, truncated to 72 chars, when
+`-t` is absent) it files the report: through `gh issue create -R jakequist/tomo`
+when a `gh` binary is on `PATH` and `gh auth status` exits `0` (probed quietly
+with a ~5 s timeout so a wedged `gh` never hangs the command), printing the URL
+`gh` returns; otherwise it builds a prefilled `issues/new?title=…&body=…` URL
+(hand-rolled percent-encoding, no new dependency) and opens it. `-t` alone is a
+title-only prefill. The body always ends with a `---` rule and a
+`tomo <version> · <target-triple>` footer — version and platform only, never
+logs, paths, or environment (the long help suggests pasting `tomo logs -n 50`
+into the report). The opener tries `$BROWSER`, `xdg-open`, then `open`, spawned
+detached; on a headless box with no opener (or with `--print`, which skips the
+opener) it prints the URL on stdout as a clean, script-friendly fallback and
+exits `0`. A `gh` create that fails after a good auth also falls back to the URL
+path, exit `0`. Requires no initialized project (a bug report must never
+auto-init or touch `.tomo/`).
 
 **`ignore [<pattern>] [--json]` (decided; §7 path classes).** With a `<pattern>`,
 appends an `ignored` `[[rules]]` block to `.tomo/config.toml` — comment- and

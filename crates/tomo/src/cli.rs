@@ -299,6 +299,33 @@ pub enum Command {
         check: bool,
     },
 
+    /// File a bug report against Tomo's issue tracker (github.com/jakequist/tomo).
+    ///
+    /// With no arguments, opens the blank new-issue page in your browser. With a
+    /// `-m` message (title optional) it files the report: through the `gh` CLI
+    /// when one is installed and authenticated (printing the issue URL), else by
+    /// opening a prefilled `issues/new` URL. A `-t` title alone prefills a
+    /// title-only URL. On a headless server with no browser (or with `--print`)
+    /// the URL is printed on stdout instead — copy it anywhere to file the issue.
+    ///
+    /// Only the tool version and target platform are attached; no logs, paths, or
+    /// environment. Pasting the output of `tomo logs -n 50` into the issue body
+    /// helps enormously when reporting a sync problem. Works anywhere — no
+    /// initialized project required.
+    Bug {
+        /// The issue title. Derived from the message's first line when omitted.
+        #[arg(short = 't', long)]
+        title: Option<String>,
+        /// The issue body. Its presence is what triggers filing (vs. just
+        /// opening the blank page).
+        #[arg(short = 'm', long)]
+        message: Option<String>,
+        /// Print the URL instead of opening a browser (forces the script-
+        /// friendly fallback; useful on headless servers).
+        #[arg(long)]
+        print: bool,
+    },
+
     /// Add an ignore rule, or list the effective ignore rules.
     ///
     /// With a `<pattern>`, appends an `ignored` rule to `.tomo/config.toml`,
@@ -645,6 +672,67 @@ mod tests {
             Cli::try_parse_from(["tomo", "resume"]).unwrap().command,
             Command::Resume
         ));
+    }
+
+    /// `bug` parses bare, with `-t`/`-m` short flags, and with `--print`.
+    #[test]
+    fn bug_flag_combinations_parse() {
+        // Bare: no title, no message, no print.
+        match Cli::try_parse_from(["tomo", "bug"]).unwrap().command {
+            Command::Bug {
+                title,
+                message,
+                print,
+            } => {
+                assert_eq!(title, None);
+                assert_eq!(message, None);
+                assert!(!print);
+            }
+            other => panic!("expected Bug, got {other:?}"),
+        }
+        // `-t` and `-m` short flags.
+        match Cli::try_parse_from(["tomo", "bug", "-t", "T", "-m", "M"])
+            .unwrap()
+            .command
+        {
+            Command::Bug {
+                title,
+                message,
+                print,
+            } => {
+                assert_eq!(title.as_deref(), Some("T"));
+                assert_eq!(message.as_deref(), Some("M"));
+                assert!(!print);
+            }
+            other => panic!("expected Bug, got {other:?}"),
+        }
+        // `--print` alongside a message.
+        match Cli::try_parse_from(["tomo", "bug", "-m", "boom", "--print"])
+            .unwrap()
+            .command
+        {
+            Command::Bug {
+                title,
+                message,
+                print,
+            } => {
+                assert_eq!(title, None);
+                assert_eq!(message.as_deref(), Some("boom"));
+                assert!(print);
+            }
+            other => panic!("expected Bug, got {other:?}"),
+        }
+        // Long flag spellings.
+        match Cli::try_parse_from(["tomo", "bug", "--title", "T", "--message", "M"])
+            .unwrap()
+            .command
+        {
+            Command::Bug { title, message, .. } => {
+                assert_eq!(title.as_deref(), Some("T"));
+                assert_eq!(message.as_deref(), Some("M"));
+            }
+            other => panic!("expected Bug, got {other:?}"),
+        }
     }
 
     /// `update` parses (with `--check`), and `upgrade` is an accepted alias.
