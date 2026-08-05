@@ -904,6 +904,26 @@ logic is duplicated. Events needing data the print path lacks (a conflict's DB
 id and winning side, the connected peer identity, the heartbeat) are emitted by
 the session where that data is known.
 
+**On-subscribe state replay.** Connection and pause are *state changes*:
+`connected`/`disconnected` and `paused`/`resumed` fire only at the transition. A
+subscriber that attaches *after* a transition (a fresh `tomo attach` on a
+long-connected session) would otherwise never learn the current state and would
+render a stale "reconnecting…" / unnamed peer. So the broadcaster keeps the
+**current value of each sticky slot** — the latest `connected {…}` or
+`disconnected` record (the connection slot), and the `paused` record while paused
+(cleared by `resumed`) — and, on every new subscription, replays those records
+(connection first, then pause) **before** the live tail. The replayed records are
+byte-identical to the live ones (same `v:1` shapes; a client cannot distinguish a
+replay from a live emit — that is the point), so no client-side change is needed:
+the reducer ingests them exactly as it would a live transition. The snapshot and
+the live tail are seeded under the **same lock** that publishes state changes, so
+a concurrent transition is never dropped or reordered relative to the snapshot —
+it either updates the slot the subscribe replays, or serializes after it as an
+ordinary tail event. A subscriber that attaches before the first handshake has no
+sticky connection record to replay (an empty stream body until the first event is
+the expected fresh-subscriber case, not a defect). This replay is purely
+additive; no wire schema changed.
+
 ### 13.2 Command channel
 
 Every command reuses the **same functions** the equivalent CLI one-shot command
