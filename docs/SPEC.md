@@ -225,6 +225,41 @@ Watcher realities to normalize in `tomo-watch`:
   delete+create; the canonicalization layer must emit a single coherent
   "modified" change record, never a zero-byte intermediate.
 
+**Watch-establishment asymmetry (ignore-aware, decided v0.2.9).** The two
+backends cost watches differently, so establishment is `cfg`-split
+(`tomo_watch::Watcher`):
+
+- **Linux / inotify** costs **one kernel watch per directory**, and `notify`'s
+  recursive mode walks *every* descendant unconditionally — so a single
+  `node_modules` (100k+ dirs) could exhaust `fs.inotify.max_user_watches`, even
+  though every event from it is later discarded as ignored. `notify` exposes no
+  recursion filter (verified against notify 8.2: `add_watch` `WalkDir`s the whole
+  subtree). Tomo therefore manages its **own** walk: it watches each non-ignored
+  directory **non-recursively** and never descends into a `PathClass::Ignored`
+  subtree (the pure `should_watch_dir` policy — `.tomo`, and the two-pattern
+  defaults `node_modules`/`.git`/… prune the walk at the directory itself). A
+  directory appearing (create or rename-in) is watched *and* rescanned unless
+  ignored; a fresh `node_modules` is pruned on the spot, spending no watch.
+  Because `notify` will not auto-recurse under a non-recursive watch, a dedicated
+  **manager thread** owns the backend and adds the new-directory watches itself —
+  calling `watch()` from inside the event callback would deadlock inotify's
+  single event-loop thread. Rename-into-ignored keeps discarding the moved
+  subtree's events (the canonicalizer re-classifies every event path) and its
+  leaked descendant watches are reclaimed when the inodes are deleted (inotify
+  auto-removes); an in-tree rename's watch follows the move (notify drops the
+  moved-away watch, the manager re-establishes the destination). Watches are
+  established per session from the live config — no persistence — so a rule added
+  via `tomo ignore` + restart shrinks the watch set, and a re-include + restart
+  grows it (no live-reload; config is load-at-start).
+- **macOS / FSEvents** registers a subtree recursively at **no per-directory
+  cost**, so there is nothing to gain from a manual walk: Tomo keeps the
+  recursive mode and filters the (already cheap) event stream downstream in the
+  canonicalizer.
+
+Both backends deliver the identical `WatchSignal` stream; only establishment
+differs. The session logs the established count at startup (`watching N
+directories (skipped M ignored)`).
+
 ### 5.2 Vector clocks
 
 Every replica has a stable ID (generated at `tomo init`/first connect, stored

@@ -531,20 +531,30 @@ pub fn run(
 
     // Watcher → forwarder thread → unified channel.
     let (ws_tx, ws_rx) = mpsc::channel::<WatchSignal>();
-    let _watcher: Watcher = match start_watcher(&layout, &config, fs.normalizes_unicode, ws_tx) {
+    let watcher: Watcher = match start_watcher(&layout, &config, fs.normalizes_unicode, ws_tx) {
         Ok(w) => w,
         Err(err) => {
-            // Watch-limit exhaustion gets platform-specific remediation generated
-            // HERE, where the failure arose and the platform is known: on the
-            // serving side the rendered stderr is captured by the initiator's
-            // transport, so the remedy travels back unchanged (the library never
-            // prints — the CLI renders). Any other watcher error propagates as-is.
+            // Watch-limit exhaustion gets platform-specific remediation
+            // generated HERE, where the failure arose and the platform is
+            // known: on the serving side the rendered stderr is captured by
+            // the initiator's transport, so the remedy travels back
+            // unchanged (the library never prints — the CLI renders). Any
+            // other watcher error propagates as-is.
             if let Some(msg) = crate::watchlimit::guidance_for_watch_error(&err) {
                 return Err(CliError::msg(msg));
             }
             return Err(err.into());
         }
     };
+    // Startup diagnostics: on Linux the watcher establishes an ignore-aware,
+    // per-directory watch set, so this reports how many directories are watched
+    // vs pruned (a huge `node_modules` shows as skipped, never watched). On
+    // macOS it is a single recursive subtree watch (1 watched, 0 skipped).
+    reporter.note(&format!(
+        "watching {} directories (skipped {} ignored)",
+        watcher.watched_dirs(),
+        watcher.skipped_dirs()
+    ));
     spawn_watch_forwarder(ws_rx, tx.clone());
 
     // Control channel (UX-V2 §2): a per-session unix socket serving the event
