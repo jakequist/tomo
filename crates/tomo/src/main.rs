@@ -57,6 +57,7 @@ mod transport;
 mod tui;
 mod update;
 mod watch;
+mod watchlimit;
 
 use std::path::PathBuf;
 

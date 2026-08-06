@@ -343,6 +343,14 @@ struct Session {
     next_reconnect_at: Option<Instant>,
     /// Current reconnect back-off (doubles per failure, capped at [`RECONNECT_MAX`]).
     backoff: Duration,
+    /// The category of the last *persistent* remote startup failure surfaced
+    /// (watch-limit / lock-held), used to dedupe an identical repeat into a
+    /// compact retry line instead of re-printing the full report + remedy every
+    /// reconnect cycle. `None` after a healthy handshake or a transient failure.
+    last_remote_failure: Option<crate::watchlimit::RemoteFailure>,
+    /// Count of consecutive identical persistent failures since the full report
+    /// was last printed (the `attempt N` in the compact retry line).
+    persistent_retry_count: u32,
     /// Inbound large-file assemblies in progress, keyed by target path.
     assemblies: HashMap<RelPath, Assembly>,
     /// Sender side: for each path we announced via [`Message::ChangeManifest`],
@@ -523,8 +531,20 @@ pub fn run(
 
     // Watcher → forwarder thread → unified channel.
     let (ws_tx, ws_rx) = mpsc::channel::<WatchSignal>();
-    let _watcher: Watcher =
-        Watcher::start(layout.root(), config.clone(), fs.normalizes_unicode, ws_tx)?;
+    let _watcher: Watcher = match start_watcher(&layout, &config, fs.normalizes_unicode, ws_tx) {
+        Ok(w) => w,
+        Err(err) => {
+            // Watch-limit exhaustion gets platform-specific remediation generated
+            // HERE, where the failure arose and the platform is known: on the
+            // serving side the rendered stderr is captured by the initiator's
+            // transport, so the remedy travels back unchanged (the library never
+            // prints — the CLI renders). Any other watcher error propagates as-is.
+            if let Some(msg) = crate::watchlimit::guidance_for_watch_error(&err) {
+                return Err(CliError::msg(msg));
+            }
+            return Err(err.into());
+        }
+    };
     spawn_watch_forwarder(ws_rx, tx.clone());
 
     // Control channel (UX-V2 §2): a per-session unix socket serving the event
@@ -577,6 +597,8 @@ pub fn run(
         offline_since: None,
         next_reconnect_at: None,
         backoff: RECONNECT_MIN,
+        last_remote_failure: None,
+        persistent_retry_count: 0,
         assemblies: HashMap::new(),
         outbound_manifests: HashMap::new(),
         outbound_manifest_cas: HashMap::new(),
@@ -703,6 +725,27 @@ fn peer_from_ssh_params(params: &SshParams) -> crate::status::Peer {
         addr,
         source: Some("config".to_owned()),
     }
+}
+
+/// Start the filesystem watcher, honoring the debug-only
+/// `TOMO_TEST_FORCE_WATCH_ERROR` hook (mirrors `TOMO_TEST_FORCE_FS`): when set to
+/// `watch-limit` in a debug build it returns the exact `notify`-shaped
+/// watch-limit error instead of touching the OS, so scenario 40 can exercise the
+/// detection + guidance + back-off path without exhausting a machine-global
+/// inotify sysctl. Compiled out of release builds entirely.
+fn start_watcher(
+    layout: &Layout,
+    config: &Config,
+    normalizes_unicode: bool,
+    ws_tx: mpsc::Sender<WatchSignal>,
+) -> Result<Watcher, tomo_watch::WatchError> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TOMO_TEST_FORCE_WATCH_ERROR").as_deref()
+        == Some(std::ffi::OsStr::new("watch-limit"))
+    {
+        return Err(crate::watchlimit::forced_watch_limit_error());
+    }
+    Watcher::start(layout.root(), config.clone(), normalizes_unicode, ws_tx)
 }
 
 /// Forward every [`WatchSignal`] onto the unified channel until either side
@@ -1042,19 +1085,19 @@ impl Session {
         if self.transport.is_none() {
             return; // already offline
         }
-        // Surface the remote peer's dying words (SSH transport captures stderr;
-        // the local-peer child inherits stderr, so its message already reached
-        // the terminal). This turns a bare "EOF" into an actionable reason —
-        // e.g. the peer refused because its own session lock is held.
+        // Did the link we are losing ever complete a handshake? Captured before
+        // we clear the flag — it decides the back-off policy below.
+        let handshaken = self.hello_received;
+        // Capture the remote peer's dying words. Both transports capture the
+        // remote/child process's stderr (SSH via its channel; the local-peer
+        // child via a piped, bounded tail), turning a bare "EOF" into an
+        // actionable reason — e.g. watch-limit exhaustion or a held session lock.
         let tail = self.transport.as_ref().and_then(Transport::stderr_tail);
-        if let Some(tail) = &tail {
-            self.reporter
-                .note(&format!("remote reported:\n{}", tail.trim_end()));
-        }
+        // Retire the transport BEFORE scheduling the next attempt: its Drop tears
+        // the peer down (child reaped / SSH session closed), so the previous serve
+        // is gone before we respawn — closing the "already running" respawn race.
         if let Some(t) = self.transport.take() {
             t.deactivate();
-            // Dropping the transport tears the peer down (child reaped / SSH
-            // session closed).
         }
         self.connected = false;
         self.hello_received = false;
@@ -1065,8 +1108,53 @@ impl Session {
         self.suspend_transfers();
         let now = Instant::now();
         self.offline_since = Some(now);
-        self.backoff = RECONNECT_MIN;
+        // Back-off policy (the reconnect-storm fix): a link that had completed its
+        // handshake and then dropped is a healthy session that merely lost its
+        // peer — retry quickly from the floor. A drop BEFORE the handshake means
+        // the peer is failing at startup (watch-limit exhaustion, a held lock);
+        // keep the back-off climbing (exponential, capped at RECONNECT_MAX) so we
+        // do not hammer a persistently-failing peer every RECONNECT_MIN forever.
+        if handshaken {
+            self.backoff = RECONNECT_MIN;
+        } else {
+            self.backoff = (self.backoff * 2).min(RECONNECT_MAX);
+        }
         self.next_reconnect_at = Some(now + self.backoff);
+        self.report_disconnect(reason, tail.as_deref());
+    }
+
+    /// Surface a peer disconnect, deduping a *persistent* startup failure so it is
+    /// not re-printed in full every reconnect cycle. The first occurrence of a
+    /// persistent failure (watch-limit exhaustion, a held peer lock) prints the
+    /// remote's full report — which carries the platform-specific remedy the
+    /// serving side generated — plus the queueing note; each identical repeat
+    /// collapses to one `retrying (attempt N, next in Xs) — same error` line. A
+    /// transient failure, or a clean drop with no captured reason, keeps the
+    /// original verbose behavior.
+    fn report_disconnect(&mut self, reason: &str, tail: Option<&str>) {
+        let persistent = tail
+            .map(crate::watchlimit::classify_remote_failure)
+            .filter(|k| k.is_persistent());
+        if let Some(kind) = persistent {
+            if self.last_remote_failure == Some(kind) {
+                self.persistent_retry_count = self.persistent_retry_count.saturating_add(1);
+                self.reporter.note(&format!(
+                    "retrying (attempt {}, next in {}s) — same error",
+                    self.persistent_retry_count,
+                    self.backoff.as_secs()
+                ));
+                return;
+            }
+            self.last_remote_failure = Some(kind);
+            self.persistent_retry_count = 1;
+        } else {
+            self.last_remote_failure = None;
+            self.persistent_retry_count = 0;
+        }
+        if let Some(tail) = tail {
+            self.reporter
+                .note(&format!("remote reported:\n{}", tail.trim_end()));
+        }
         self.reporter
             .note(&format!("peer disconnected — queueing changes ({reason})"));
     }
@@ -1112,7 +1200,13 @@ impl Session {
         self.transport = Some(transport);
         self.offline_since = None;
         self.next_reconnect_at = None;
-        self.backoff = RECONNECT_MIN;
+        // NB: the back-off is deliberately NOT reset here. A successful SSH
+        // connect / child spawn only means the transport came up — not that the
+        // peer is healthy. A serve that dies at startup (e.g. watch-limit
+        // exhaustion) would otherwise reset the back-off every cycle and
+        // reconnect-storm forever (the observed ~4s loop). The back-off is reset
+        // only once a HANDSHAKE completes (`on_hello`); until then it keeps
+        // climbing via `go_offline`.
         self.status_dirty = true;
         self.reporter.note("reconnected");
         self.send_opening_hello()
@@ -1991,6 +2085,13 @@ impl Session {
         }
         self.hello_received = true;
         self.connected = true;
+        // A completed handshake is the only proof the peer is genuinely healthy:
+        // reset the reconnect back-off HERE (not on transport-up) so a serve that
+        // dies before the handshake keeps the back-off climbing, and clear the
+        // persistent-failure dedup so any future failure is reported in full again.
+        self.backoff = RECONNECT_MIN;
+        self.last_remote_failure = None;
+        self.persistent_retry_count = 0;
         self.peer_replica = Some(replica);
         self.status_dirty = true;
         self.reporter.connected();
@@ -3866,6 +3967,49 @@ mod tests {
     }
 
     #[test]
+    fn report_disconnect_dedupes_persistent_repeats() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session_for_test(dir.path());
+        let watch_limit = "error: filesystem watcher backend failed: OS file watch limit reached. \
+                           about [\"/proj/node_modules\"]";
+
+        // First persistent occurrence: recorded, count starts at 1 (the full
+        // report + remedy is printed at this edge).
+        s.report_disconnect("peer disconnected", Some(watch_limit));
+        assert_eq!(
+            s.last_remote_failure,
+            Some(crate::watchlimit::RemoteFailure::WatchLimit)
+        );
+        assert_eq!(s.persistent_retry_count, 1);
+
+        // Two identical repeats: deduped into compact retry lines, count climbs.
+        s.report_disconnect("peer disconnected", Some(watch_limit));
+        s.report_disconnect("peer disconnected", Some(watch_limit));
+        assert_eq!(s.persistent_retry_count, 3);
+        assert_eq!(
+            s.last_remote_failure,
+            Some(crate::watchlimit::RemoteFailure::WatchLimit)
+        );
+
+        // A transient failure (or a clean drop) clears the dedup state so the next
+        // persistent failure is reported in full again.
+        s.report_disconnect("peer disconnected", Some("error: connection reset"));
+        assert_eq!(s.last_remote_failure, None);
+        assert_eq!(s.persistent_retry_count, 0);
+
+        // A different persistent category re-prints (new edge), not deduped.
+        s.report_disconnect(
+            "peer disconnected",
+            Some("error: another tomo session is already running"),
+        );
+        assert_eq!(
+            s.last_remote_failure,
+            Some(crate::watchlimit::RemoteFailure::LockHeld)
+        );
+        assert_eq!(s.persistent_retry_count, 1);
+    }
+
+    #[test]
     fn content_frames_are_the_ones_dropped_while_paused() {
         // While locally paused, only file-content frames are dropped inbound;
         // the handshake, liveness, and pause/resume control frames still flow so
@@ -4041,6 +4185,8 @@ mod tests {
             offline_since: None,
             next_reconnect_at: None,
             backoff: RECONNECT_MIN,
+            last_remote_failure: None,
+            persistent_retry_count: 0,
             assemblies: HashMap::new(),
             outbound_manifests: HashMap::new(),
             outbound_manifest_cas: HashMap::new(),
