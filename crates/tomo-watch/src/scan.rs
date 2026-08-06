@@ -231,7 +231,11 @@ fn walk(
 /// derived name is canonicalized to NFC via [`crate::norm`], so an NFD name a
 /// normalizing filesystem returns from `readdir` collapses to the same
 /// `RelPath` as its NFC original (docs/NOTES.md ledger item 3b).
-fn relativize(root: &Path, path: &Path, normalize_unicode: bool) -> Option<RelPath> {
+///
+/// Shared with the Linux watch-establishment walk ([`crate::watcher`]), which
+/// classifies each directory by its `RelPath` before deciding whether to watch
+/// it — so the two walks derive identical repo-relative names.
+pub(crate) fn relativize(root: &Path, path: &Path, normalize_unicode: bool) -> Option<RelPath> {
     let rel = path.strip_prefix(root).ok()?;
     let mut parts = Vec::new();
     for comp in rel.components() {

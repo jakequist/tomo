@@ -523,8 +523,17 @@ pub fn run(
 
     // Watcher → forwarder thread → unified channel.
     let (ws_tx, ws_rx) = mpsc::channel::<WatchSignal>();
-    let _watcher: Watcher =
+    let watcher: Watcher =
         Watcher::start(layout.root(), config.clone(), fs.normalizes_unicode, ws_tx)?;
+    // Startup diagnostics: on Linux the watcher establishes an ignore-aware,
+    // per-directory watch set, so this reports how many directories are watched
+    // vs pruned (a huge `node_modules` shows as skipped, never watched). On
+    // macOS it is a single recursive subtree watch (1 watched, 0 skipped).
+    reporter.note(&format!(
+        "watching {} directories (skipped {} ignored)",
+        watcher.watched_dirs(),
+        watcher.skipped_dirs()
+    ));
     spawn_watch_forwarder(ws_rx, tx.clone());
 
     // Control channel (UX-V2 §2): a per-session unix socket serving the event
