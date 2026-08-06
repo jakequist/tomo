@@ -1131,7 +1131,7 @@ impl Session {
         let persistent_failure = tail
             .as_deref()
             .map(crate::watchlimit::classify_remote_failure)
-            .is_some_and(|k| k.is_persistent());
+            .is_some_and(crate::watchlimit::RemoteFailure::is_persistent);
         if handshaken || !persistent_failure {
             self.backoff = RECONNECT_MIN;
         } else {
