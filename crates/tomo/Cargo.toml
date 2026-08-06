@@ -27,6 +27,10 @@ signal-hook.workspace = true
 blake3.workspace = true
 sha2.workspace = true
 ureq.workspace = true
+# Re-use of the existing workspace `notify` dependency (already pulled in by
+# tomo-watch, unchanged in Cargo.lock) so the CLI can match the typed
+# `notify::ErrorKind::MaxFilesWatch` when surfacing watch-limit exhaustion.
+notify.workspace = true
 thiserror.workspace = true
 fd-lock.workspace = true
 owo-colors.workspace = true

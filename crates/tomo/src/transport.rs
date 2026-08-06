@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use tomo_proto::{encode, FrameDecoder, Message};
 
@@ -346,13 +347,28 @@ pub fn local_peer(
     let exe = std::env::current_exe()
         .map_err(|e| CliError::msg(format!("cannot locate the tomo executable: {e}")))?;
 
-    let mut child = Command::new(&exe)
-        .arg("serve")
+    let mut cmd = Command::new(&exe);
+    cmd.arg("serve")
         .arg("--stdio")
         .current_dir(peer_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        // Capture (not inherit) the child's stderr so a startup failure — e.g.
+        // watch-limit exhaustion, or a held session lock — can be surfaced and
+        // deduped by the session exactly like the SSH transport's stderr tail.
+        // In normal operation `serve` writes nothing to stderr (it logs to
+        // `.tomo/logs/serve.log`), so nothing is lost.
+        .stderr(Stdio::piped());
+    // Debug-only test hook: forward `TOMO_TEST_FORCE_PEER_WATCH_ERROR` to the
+    // serve child as `TOMO_TEST_FORCE_WATCH_ERROR` (mirroring how TOMO_PEER_NAME
+    // travels to the served process) so a scenario can force the SERVE side's
+    // watcher to fail without also tripping this initiator's own watcher.
+    #[cfg(debug_assertions)]
+    if let Some(v) = std::env::var_os("TOMO_TEST_FORCE_PEER_WATCH_ERROR") {
+        cmd.env("TOMO_TEST_FORCE_WATCH_ERROR", v);
+    }
+
+    let mut child = cmd
         .spawn()
         .map_err(|s| CliError::io("spawn local peer", &exe, s))?;
 
@@ -364,14 +380,115 @@ pub fn local_peer(
         .stdout
         .take()
         .ok_or_else(|| CliError::msg("failed to capture local peer stdout"))?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| CliError::msg("failed to capture local peer stderr"))?;
+    let stderr_tail = spawn_stderr_drain(child_stderr);
 
     Ok(build(
         Box::new(child_stdout),
         Box::new(child_stdin),
-        Some(Box::new(ChildGuard(child))),
+        Some(Box::new(ChildGuard { child, stderr_tail })),
         incoming,
         inflight,
     ))
+}
+
+/// The captured tail of a local-peer child's stderr, drained on a background
+/// thread. `done` flips true when the child closes stderr (i.e. it exited); a
+/// reader blocks on `cv` until then so a disconnect surfacing path sees the
+/// child's *complete* dying words, not a partial racy snapshot (which otherwise
+/// makes a persistent startup failure alternate between "captured" and "missed"
+/// across reconnect cycles, defeating the print-once dedup).
+#[derive(Default)]
+struct StderrCapture {
+    inner: Mutex<StderrState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct StderrState {
+    buf: Vec<u8>,
+    done: bool,
+}
+
+/// How long [`StderrCapture::tail`] waits for the child's stderr to reach EOF
+/// before returning what it has. A local child that closed stdout (the trigger
+/// for reading this) is exiting, so EOF is imminent and this bound is only a
+/// safety net against a wedged shutdown.
+const STDERR_EOF_WAIT: Duration = Duration::from_secs(2);
+
+impl StderrCapture {
+    /// The captured tail as a lossy string once stderr has reached EOF (bounded
+    /// wait), or `None` when nothing was captured.
+    fn tail(&self) -> Option<String> {
+        let deadline = Instant::now() + STDERR_EOF_WAIT;
+        let mut g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !g.done {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (ng, timed_out) = self
+                .cv
+                .wait_timeout(g, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g = ng;
+            if timed_out.timed_out() {
+                break;
+            }
+        }
+        let tail = String::from_utf8_lossy(&g.buf).into_owned();
+        if tail.trim().is_empty() {
+            None
+        } else {
+            Some(tail)
+        }
+    }
+}
+
+/// Drain a local-peer child's stderr into a bounded, shared [`StderrCapture`] on
+/// a background thread, signalling EOF so a reader can wait for the complete
+/// tail. Mirrors the SSH transport's captured stderr tail so the session's
+/// disconnect surfacing/dedup path is uniform across transports.
+fn spawn_stderr_drain(mut stderr: std::process::ChildStderr) -> Arc<StderrCapture> {
+    /// Cap the retained stderr so a chatty child cannot grow this unbounded.
+    const CAP: usize = 16 * 1024;
+    let cap = Arc::new(StderrCapture::default());
+    let sink = Arc::clone(&cap);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) | Err(_) => {
+                    let mut g = sink
+                        .inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    g.done = true;
+                    drop(g);
+                    sink.cv.notify_all();
+                    break;
+                }
+                Ok(n) => {
+                    let mut g = sink
+                        .inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    g.buf.extend_from_slice(&buf[..n]);
+                    if g.buf.len() > CAP {
+                        let start = g.buf.len() - CAP;
+                        g.buf.drain(..start);
+                    }
+                }
+            }
+        }
+    });
+    cap
 }
 
 /// Everything needed to (re)establish the SSH transport, kept so the session can
@@ -653,16 +770,24 @@ fn read_loop(
 }
 
 /// Owns the spawned local-peer child and reaps it on drop (invariant: `watch`
-/// kills its child when it exits).
-struct ChildGuard(Child);
+/// kills its child when it exits). Also holds the bounded tail of the child's
+/// captured stderr, so a startup failure is surfaced to the session.
+struct ChildGuard {
+    child: Child,
+    stderr_tail: Arc<StderrCapture>,
+}
 
-impl Guard for ChildGuard {}
+impl Guard for ChildGuard {
+    fn stderr_tail(&self) -> Option<String> {
+        self.stderr_tail.tail()
+    }
+}
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         // The child may already have exited; ignore errors.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

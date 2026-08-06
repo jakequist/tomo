@@ -3075,6 +3075,7 @@ dependencies = [
  "fd-lock",
  "getrandom 0.3.4",
  "mimalloc",
+ "notify",
  "owo-colors",
  "postcard",
  "ratatui",

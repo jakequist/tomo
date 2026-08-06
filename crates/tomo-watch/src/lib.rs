@@ -39,4 +39,4 @@ pub use norm::{canonicalize_fs_path, to_nfc};
 pub use scan::{scan_diff, scan_diff_cached};
 pub use scancache::{stat_entry, CacheEntry, ScanCache, ScanDecision};
 pub use sig::{resolve, snapshot};
-pub use watcher::{map_event, WatchSignal, Watcher};
+pub use watcher::{map_event, plan_watched_dirs, should_watch_dir, WatchSignal, Watcher};
