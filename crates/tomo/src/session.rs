@@ -1121,10 +1121,18 @@ impl Session {
         // Back-off policy (the reconnect-storm fix): a link that had completed its
         // handshake and then dropped is a healthy session that merely lost its
         // peer — retry quickly from the floor. A drop BEFORE the handshake means
-        // the peer is failing at startup (watch-limit exhaustion, a held lock);
-        // keep the back-off climbing (exponential, capped at RECONNECT_MAX) so we
-        // do not hammer a persistently-failing peer every RECONNECT_MIN forever.
-        if handshaken {
+        // the peer is failing at startup. But only a failure CLASSIFIED as
+        // persistent (watch-limit exhaustion, a held lock) climbs the back-off
+        // (exponential, capped at RECONNECT_MAX) — a transient pre-handshake
+        // drop (a dying serve raced during kill/restart churn, a blip) retries
+        // from the floor, so crash-recovery stays snappy (scenario 15's
+        // kill-and-retry) while a persistently-failing peer is never hammered
+        // every RECONNECT_MIN forever (scenario 40's forced watch-limit).
+        let persistent_failure = tail
+            .as_deref()
+            .map(crate::watchlimit::classify_remote_failure)
+            .is_some_and(|k| k.is_persistent());
+        if handshaken || !persistent_failure {
             self.backoff = RECONNECT_MIN;
         } else {
             self.backoff = (self.backoff * 2).min(RECONNECT_MAX);
